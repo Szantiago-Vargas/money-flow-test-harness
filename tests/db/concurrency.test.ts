@@ -92,6 +92,10 @@ describe('bid vs close race (migration 003)', () => {
     } finally {
       await closer.query('ROLLBACK').catch(() => undefined);
       await bidder.query('ROLLBACK').catch(() => undefined);
+      // The clients go back to the pool: reset session state (lock_timeout,
+      // application_name) so it cannot leak into unrelated tests.
+      await closer.query('DISCARD ALL').catch(() => undefined);
+      await bidder.query('DISCARD ALL').catch(() => undefined);
       closer.release();
       bidder.release();
     }
