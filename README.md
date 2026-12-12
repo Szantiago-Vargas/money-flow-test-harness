@@ -6,7 +6,7 @@ seller publishes a sale, bidders bid, the sale closes, payment posts, and
 commission / settlement / invoice must reconcile **to the cent**, including
 when checked directly in PostgreSQL with SQL.
 
-**Phases 1–3 (this state):** the foundation — a pure TypeScript money module
+**Phases 1–4 (this state):** the foundation — a pure TypeScript money module
 (integer cents, basis-point fees, documented round-half-up), a PostgreSQL
 schema whose constraints encode the same invariants, a checksum-tracking
 migration runner, unit + DB tests, and a Fastify API that enforces the state
@@ -73,11 +73,29 @@ Playwright starts the API (port 3100) and the UI (port 5173) itself; see
 [`docs/e2e-guide.md`](docs/e2e-guide.md) for runId fixtures, the
 no-`waitForTimeout` rule, and how to debug a failure with traces.
 
+## Reconciliation (Phase 4)
+
+Local AWS-style boundary, no AWS account or SDK: a filesystem
+“S3-like” batch adapter → a Lambda-shaped handler → PostgreSQL (read-only),
+emitting a deterministic discrepancy report.
+
+```bash
+npm run recon -- --run <test_run_id> --key <batch_key>   # exit 0 clean / 1 discrepancies / 2 execution error
+npm run test:recon
+```
+
+The batch file (NDJSON) must exist under
+`<RECON_BATCH_DIR|./.local-batches>/recon-batches/<batch_key>` — tests
+generate it from settled DB rows with `buildBatchText`. Report JSON goes
+to stdout, structured logs to stderr. See
+[`docs/reconciliation.md`](docs/reconciliation.md).
+
 ## Layout
 
 ```
 src/money/       pure money module (no I/O): commission, settlement, invoice
 src/api/         Fastify API (state machine + idempotent payments, plain SQL)
+src/recon/       batch reconciliation handler (local S3-like adapter, read-only)
 ui/              minimal React+Vite UI (display only — never computes money)
 e2e/             Playwright (chromium + firefox) with direct SQL assertions
 src/db/pool.ts   pg pool + BIGINT→Number safe-integer parser (OID 20)
@@ -86,6 +104,7 @@ scripts/         tiny migration runner (checksum per file, fail on drift)
 tests/unit/      Vitest project "unit" — never needs Postgres
 tests/db/        Vitest project "db" — parallel-safe, own test_run_id each
 tests/api/       Vitest project "api" — fastify.inject() against Postgres
+tests/recon/     Vitest project "recon" — handler, storage adapter, CLI exits
 docs/            money contract, mutation checks, story matrix
 ```
 
