@@ -12,9 +12,15 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: './e2e/global-setup.ts',
+  forbidOnly: !!process.env.CI,
   // Fewer workers than CPU cores: 14 parallel real browsers starve each
   // other on small machines and tests die by timeout, not by assertion.
   workers: process.env.CI ? 2 : 4,
+  // 60s per test: cold tsx/Vite starts plus several real-browser workers
+  // under load can legitimately take far longer than the 30s default here,
+  // and a timeout failure would mask the real assertion. This is a bound,
+  // not a sleep — assertions inside remain web-first and fast.
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
