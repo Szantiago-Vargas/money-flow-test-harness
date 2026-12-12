@@ -71,10 +71,31 @@ reconciliation handler uses the same function/module.
 - The winning bid must belong to the same auction: composite FK
   `(winning_bid_id, id) -> bids (id, auction_id)`, `DEFERRABLE INITIALLY
 DEFERRED` to break the circular FK cleanly. `fee_bps` is fixed at creation.
-- No bids unless the auction is `open` (bid INSERT trigger).
+- No bids unless the auction is `open` (bid INSERT trigger). The trigger
+  locks the auction row `FOR SHARE` before reading its status, so a bid
+  racing a close either lands before it or blocks until the close commits
+  and is then rejected — proven by a two-connection concurrency test.
 - `settled` is terminal: a trigger blocks UPDATE/DELETE of a settled auction
   (the `closed -> settled` transition itself is allowed). Settlements and
-  invoices are append-only (same trigger pattern).
+  invoices are append-only (same trigger pattern), and `TRUNCATE` on
+  `auctions`/`settlements`/`invoices` is blocked at statement level.
+- DB-level state machine (migration `003`, BEFORE UPDATE trigger): allowed
+  transitions are `open -> closed`, `closed -> settled`, or no status change;
+  everything else is rejected. `id`, `test_run_id`, `seller_email`,
+  `starting_price_cents` and `fee_bps` are immutable after creation, and
+  `winning_bid_id`/`gross_cents` freeze once the auction leaves `open`.
+  `closed -> settled` additionally requires the settlement **and** invoice
+  rows to already exist, and those rows may only be inserted while the
+  auction is `closed`.
+
+### Deliberately NOT enforced in the DB: cross-table amount equality
+
+The DB does **not** check that `auctions.gross_cents` equals the winning
+bid's amount, nor that settlement/invoice amounts match the auction. Those
+comparisons are intentionally left to the batch reconciliation handler
+(Phase 4), so it has real discrepancies to detect and report. The DB enforces
+shape and conservation within each row; reconciliation enforces agreement
+**across** rows.
 
 ## Privileged-write escape hatch (TEST-ONLY)
 
@@ -84,11 +105,18 @@ The guards above would also block test cleanup. Inside a transaction only:
 SELECT set_config('app.allow_privileged_write', 'on', true); -- SET LOCAL equivalent
 ```
 
-bypasses the settled/append-only triggers. **Default behaviour with the
-setting unset is BLOCKED.** Production code must never set this; the test
-cleanup helper (`tests/db/helpers.ts`) is the only intended user, and it sets
-it with `SET LOCAL` semantics inside a transaction that deletes only rows of
-its own `test_run_id`.
+bypasses the settled/append-only/state-machine/truncate triggers. **Default
+behaviour with the setting unset is BLOCKED.** Production code must never set
+this; the test cleanup helper (`tests/db/helpers.ts`) is the only intended
+user, and it sets it with `SET LOCAL` semantics inside a transaction that
+deletes only rows of its own `test_run_id`.
+
+Honest scope: this escape hatch is a **test-only convention, not a security
+control**. Any session that can set it in this local setup can bypass the
+guards — nothing technical stops the application role from doing so. In a
+production-shaped system the same protection would be enforced with database
+roles and `REVOKE` (e.g. a role that simply has no UPDATE/DELETE/TRUNCATE
+privileges on these tables), not with a GUC convention.
 
 ## Idempotency and test_run_id namespaces
 
@@ -104,5 +132,6 @@ safe. Every business table carries `test_run_id NOT NULL`, indexed.
 
 ## Data boundary
 
-Synthetic data only: `@example.com` emails (also enforced by a DB CHECK),
+Synthetic data only: `@example.com` emails (enforced by an anchored,
+case-insensitive DB CHECK, `^[^@[:space:]]+@example\.com$`),
 deterministic seeded generators with fixed seeds, zero PII.
