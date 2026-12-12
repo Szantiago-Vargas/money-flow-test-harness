@@ -1,5 +1,10 @@
 # Money-flow test harness
 
+[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+
+> Badge slug is a placeholder (`OWNER/REPO`): replace it with the real
+> GitHub slug after the first push and verify the badge renders then.
+
 Portfolio project for an SDET application: automated verification of money
 behavior (UI + business rules + PostgreSQL) for a synthetic auction flow —
 seller publishes a sale, bidders bid, the sale closes, payment posts, and
@@ -89,6 +94,41 @@ The batch file (NDJSON) must exist under
 generate it from settled DB rows with `buildBatchText`. Report JSON goes
 to stdout, structured logs to stderr. See
 [`docs/reconciliation.md`](docs/reconciliation.md).
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main` and on
+pull requests; superseded runs are cancelled. Two jobs:
+
+- **`test`** — lint, typecheck, migrate, then unit + db + api + recon tests
+  against a PostgreSQL 16 service container (health-checked, so steps fail
+  fast if the DB is not ready).
+- **`e2e`** (`needs: test`, matrix over chromium/firefox, one leg each) —
+  installs only that leg's browser (`playwright install --with-deps`) and
+  runs the Playwright suite. Reports and traces are uploaded **always** as
+  artifacts named `playwright-report-<browser>` (7-day retention): find
+  them under **Actions → the run → Artifacts**.
+
+Run exactly what CI runs, locally (with the local stack from Quick start —
+in CI, `DATABASE_URL` comes from the workflow env pointing at the service
+container, no `.env` or docker compose needed there):
+
+```bash
+# job: test
+npm ci
+npm run lint
+npm run typecheck
+npm run db:migrate
+npm run test:unit
+npm run test:db
+npm run test:api
+npm run test:recon
+
+# job: e2e (per browser leg)
+npm run db:migrate
+npx playwright install --with-deps chromium   # or: firefox
+npm run test:e2e:chromium                      # or: npm run test:e2e:firefox
+```
 
 ## Layout
 
