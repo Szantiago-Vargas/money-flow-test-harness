@@ -18,8 +18,7 @@ try {
   client.release();
 } catch {
   const runningUrl =
-    process.env.DATABASE_URL ??
-    'postgresql://moneyflow:***@localhost:5433/moneyflow';
+    process.env.DATABASE_URL ?? 'postgresql://moneyflow:***@localhost:5433/moneyflow';
   let target = 'the configured DATABASE_URL';
   try {
     const url = new URL(runningUrl);
