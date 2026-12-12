@@ -39,9 +39,96 @@ export function makeDataFactory(seed: number): DataFactory {
   };
 }
 
+export interface AuctionDbRow {
+  status: string;
+  fee_bps: number;
+  starting_price_cents: number;
+  winning_bid_id: string | null;
+  gross_cents: number | null;
+}
+
+export interface SettlementDbRow {
+  gross_cents: number;
+  commission_cents: number;
+  seller_settlement_cents: number;
+  fee_bps: number;
+}
+
+export interface InvoiceDbRow {
+  invoice_number: string;
+  gross_cents: number;
+  commission_cents: number;
+  seller_net_cents: number;
+  invoice_total_cents: number;
+}
+
+export interface BidDbRow {
+  id: string;
+  amount_cents: number;
+}
+
+/** Named SQL reads over the db fixture pool, so specs read like stories. */
+export interface DbReads {
+  auction(id: string): Promise<AuctionDbRow | null>;
+  settlement(id: string): Promise<SettlementDbRow | null>;
+  invoice(id: string): Promise<InvoiceDbRow | null>;
+  bids(id: string): Promise<BidDbRow[]>;
+  countForAuction(table: 'bids' | 'settlements' | 'invoices', auctionId: string): Promise<number>;
+  sqlCommission(grossCents: number, feeBps: number): Promise<number>;
+}
+
+export function makeDbReads(pool: Pool): DbReads {
+  return {
+    async auction(id) {
+      const res = await pool.query<AuctionDbRow>(
+        'SELECT status, fee_bps, starting_price_cents, winning_bid_id, gross_cents FROM auctions WHERE id = $1',
+        [id],
+      );
+      return res.rows[0] ?? null;
+    },
+    async settlement(id) {
+      const res = await pool.query<SettlementDbRow>(
+        'SELECT gross_cents, commission_cents, seller_settlement_cents, fee_bps FROM settlements WHERE auction_id = $1',
+        [id],
+      );
+      return res.rows[0] ?? null;
+    },
+    async invoice(id) {
+      const res = await pool.query<InvoiceDbRow>(
+        `SELECT invoice_number, gross_cents, commission_cents, seller_net_cents, invoice_total_cents
+         FROM invoices WHERE auction_id = $1`,
+        [id],
+      );
+      return res.rows[0] ?? null;
+    },
+    async bids(id) {
+      const res = await pool.query<BidDbRow>(
+        'SELECT id, amount_cents FROM bids WHERE auction_id = $1 ORDER BY created_at ASC, id ASC',
+        [id],
+      );
+      return res.rows;
+    },
+    async countForAuction(table, auctionId) {
+      const res = await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM ${table} WHERE auction_id = $1`,
+        [auctionId],
+      );
+      return res.rows[0]!.n;
+    },
+    async sqlCommission(grossCents, feeBps) {
+      const res = await pool.query<{ commission_cents: number }>(
+        'SELECT calc_commission_cents($1::bigint, $2::int) AS commission_cents',
+        [grossCents, feeBps],
+      );
+      return res.rows[0]!.commission_cents;
+    },
+  };
+}
+
 interface Fixtures {
   runId: string;
   db: Pool;
+  dbReads: DbReads;
   data: DataFactory;
 }
 
@@ -65,6 +152,9 @@ export const test = base.extend<Fixtures>({
     const pool = createPool();
     await use(pool);
     await pool.end();
+  },
+  dbReads: async ({ db }, use) => {
+    await use(makeDbReads(db));
   },
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructuring
   data: async ({}, use) => {

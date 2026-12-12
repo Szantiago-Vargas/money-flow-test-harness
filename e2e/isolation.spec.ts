@@ -20,9 +20,7 @@ test("opening another run's auction shows NOT_FOUND and creates no cross-run row
     startingPriceCents: 10_000,
     feeBps: 1_000,
   });
-  const auctionIdText = await page.getByTestId('auction-id').textContent();
-  const auctionId = auctionIdText?.match(/[0-9a-f]{8}-[0-9a-f-]{27,36}/i)?.[0];
-  expect(auctionId).toBeTruthy();
+  const auctionId = await auctionPage.auctionId();
 
   const otherRunId = `e2e-other-${randomUUID()}`;
   expect(otherRunId).not.toBe(runId);

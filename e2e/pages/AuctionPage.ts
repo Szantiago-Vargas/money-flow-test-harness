@@ -62,6 +62,15 @@ export class AuctionPage {
     await this.page.goto('/');
   }
 
+  /** The auction id element contains ONLY the id (exact 8-4-4-4-12 uuid). */
+  async auctionId(): Promise<string> {
+    const locator = this.page.getByTestId('auction-id');
+    await expect(locator).toBeVisible();
+    const text = ((await locator.textContent()) ?? '').trim();
+    expect(text).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    return text;
+  }
+
   async createAuction(input: {
     sellerEmail: string;
     title: string;

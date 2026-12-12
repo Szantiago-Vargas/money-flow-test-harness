@@ -17,18 +17,16 @@ async function closedAuctionPage(
     startingPriceCents: 10_000,
     feeBps: 1_000,
   });
-  const auctionIdText = await page.getByTestId('auction-id').textContent();
-  const auctionId = auctionIdText?.match(/[0-9a-f]{8}-[0-9a-f-]{27,36}/i)?.[0];
-  expect(auctionId).toBeTruthy();
+  const auctionId = await auctionPage.auctionId();
   await auctionPage.placeBid(data.email('bidder'), 15_000, 1);
   await auctionPage.close();
-  return { auctionPage, auctionId: auctionId! };
+  return { auctionPage, auctionId };
 }
 
 test('sequential re-submit of the same payment attempt replays consistently (same UI result, DB has 1+1)', async ({
   page,
   runId,
-  db,
+  dbReads,
   data,
 }) => {
   const { auctionPage, auctionId } = await closedAuctionPage(page, runId, data);
@@ -49,28 +47,28 @@ test('sequential re-submit of the same payment attempt replays consistently (sam
     first.body.settlement.commission_cents,
   );
 
-  const settlements = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM settlements WHERE auction_id = $1',
-    [auctionId],
-  );
-  const invoices = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM invoices WHERE auction_id = $1',
-    [auctionId],
-  );
-  expect(settlements.rows[0]!.n).toBe(1);
-  expect(invoices.rows[0]!.n).toBe(1);
+  expect(await dbReads.countForAuction('settlements', auctionId)).toBe(1);
+  expect(await dbReads.countForAuction('invoices', auctionId)).toBe(1);
 });
 
-test('double-clicking Pay ends in a consistent success state with exactly 1 settlement and 1 invoice (final state only)', async ({
+test('dblclick on Pay sends every payment request with the SAME Idempotency-Key and ends settled with 1+1 rows', async ({
   page,
   runId,
-  db,
+  dbReads,
   data,
 }) => {
   const { auctionId } = await closedAuctionPage(page, runId, data);
   const auctionPage = new AuctionPage(page);
 
+  // Capture the wire behaviour of the double-submit: outgoing payment
+  // requests (with their Idempotency-Key header) and their responses.
+  const paymentKeys: string[] = [];
   const paymentStatuses: number[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/payments')) {
+      paymentKeys.push(req.headers()['idempotency-key'] ?? '');
+    }
+  });
   page.on('response', (res) => {
     if (res.request().method() === 'POST' && res.url().includes('/payments')) {
       paymentStatuses.push(res.status());
@@ -78,23 +76,23 @@ test('double-clicking Pay ends in a consistent success state with exactly 1 sett
   });
 
   await auctionPage.payByDoubleClick(15_000);
+  await expect(auctionPage.resultPanel).toBeVisible();
 
-  // Final state assertions only — never timing.
-  for (const status of paymentStatuses) {
-    expect(status).toBeLessThan(500);
+  // Decisive assertions on the wire (this is what mutation #26 breaks):
+  // at least one payment went out, every key is present, and ALL of them
+  // are the same key. Every response is a success (201 first, 200 replay).
+  expect(paymentKeys.length).toBeGreaterThanOrEqual(1);
+  for (const key of paymentKeys) {
+    expect(key.length).toBeGreaterThan(0);
   }
-  const settlements = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM settlements WHERE auction_id = $1',
-    [auctionId],
-  );
-  const invoices = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM invoices WHERE auction_id = $1',
-    [auctionId],
-  );
-  expect(settlements.rows[0]!.n).toBe(1);
-  expect(invoices.rows[0]!.n).toBe(1);
-  const state = await db.query<{ status: string }>('SELECT status FROM auctions WHERE id = $1', [
-    auctionId,
-  ]);
-  expect(state.rows[0]!.status).toBe('settled');
+  expect(new Set(paymentKeys).size).toBe(1);
+  expect(paymentStatuses.length).toBeGreaterThanOrEqual(1);
+  for (const status of paymentStatuses) {
+    expect([200, 201]).toContain(status);
+  }
+
+  // Final DB state.
+  expect(await dbReads.countForAuction('settlements', auctionId)).toBe(1);
+  expect(await dbReads.countForAuction('invoices', auctionId)).toBe(1);
+  expect((await dbReads.auction(auctionId))?.status).toBe('settled');
 });

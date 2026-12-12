@@ -56,7 +56,7 @@ test('bid not higher than the current highest shows BID_NOT_HIGHER', async ({
 test('paying a wrong amount shows AMOUNT_MISMATCH and the DB has no settlement', async ({
   page,
   runId,
-  db,
+  dbReads,
   data,
 }) => {
   const auctionPage = new AuctionPage(page);
@@ -67,9 +67,7 @@ test('paying a wrong amount shows AMOUNT_MISMATCH and the DB has no settlement',
     startingPriceCents: 10_000,
     feeBps: 1_000,
   });
-  const auctionIdText = await page.getByTestId('auction-id').textContent();
-  const auctionId = auctionIdText?.match(/[0-9a-f]{8}-[0-9a-f-]{27,36}/i)?.[0];
-  expect(auctionId).toBeTruthy();
+  const auctionId = await auctionPage.auctionId();
 
   await auctionPage.placeBid(data.email('bidder'), 15_000, 1);
   await auctionPage.close();
@@ -77,14 +75,6 @@ test('paying a wrong amount shows AMOUNT_MISMATCH and the DB has no settlement',
   await auctionPage.pay(14_999);
   expect(await auctionPage.errorCodeText()).toBe('AMOUNT_MISMATCH');
 
-  const settlements = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM settlements WHERE auction_id = $1',
-    [auctionId],
-  );
-  const invoices = await db.query<{ n: number }>(
-    'SELECT count(*)::int AS n FROM invoices WHERE auction_id = $1',
-    [auctionId],
-  );
-  expect(settlements.rows[0]!.n).toBe(0);
-  expect(invoices.rows[0]!.n).toBe(0);
+  expect(await dbReads.countForAuction('settlements', auctionId)).toBe(0);
+  expect(await dbReads.countForAuction('invoices', auctionId)).toBe(0);
 });

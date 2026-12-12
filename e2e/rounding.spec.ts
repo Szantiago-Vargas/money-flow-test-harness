@@ -16,7 +16,7 @@ for (const { gross, feeBps, commission, note } of CASES) {
   test(`rounding gross=${gross} fee_bps=${feeBps} -> commission ${commission} (${note})`, async ({
     page,
     runId,
-    db,
+    dbReads,
     data,
   }) => {
     const auctionPage = new AuctionPage(page);
@@ -27,9 +27,7 @@ for (const { gross, feeBps, commission, note } of CASES) {
       startingPriceCents: gross,
       feeBps,
     });
-    const auctionIdText = await page.getByTestId('auction-id').textContent();
-    const auctionId = auctionIdText?.match(/[0-9a-f]{8}-[0-9a-f-]{27,36}/i)?.[0];
-    expect(auctionId).toBeTruthy();
+    const auctionId = await auctionPage.auctionId();
 
     await auctionPage.placeBid(data.email('bidder'), gross, 1);
     await auctionPage.close();
@@ -37,20 +35,15 @@ for (const { gross, feeBps, commission, note } of CASES) {
     const captured = await auctionPage.payAndCapture(gross);
     expect(captured.status).toBe(201);
 
-    const dbSettlement = await db.query<{
-      commission_cents: number;
-      seller_settlement_cents: number;
-    }>('SELECT commission_cents, seller_settlement_cents FROM settlements WHERE auction_id = $1', [
-      auctionId,
-    ]);
-    expect(dbSettlement.rows).toHaveLength(1);
+    const dbSettlement = await dbReads.settlement(auctionId);
+    expect(dbSettlement).not.toBeNull();
 
     // Three-way equality: raw API JSON = UI integer cents = DB, and the
     // hand-computed expectation.
     expect(captured.body.settlement.commission_cents).toBe(commission);
     expect(await auctionPage.settlementCommissionCents()).toBe(commission);
-    expect(dbSettlement.rows[0]!.commission_cents).toBe(commission);
+    expect(dbSettlement!.commission_cents).toBe(commission);
     expect(await auctionPage.settlementSellerCents()).toBe(gross - commission);
-    expect(dbSettlement.rows[0]!.seller_settlement_cents).toBe(gross - commission);
+    expect(dbSettlement!.seller_settlement_cents).toBe(gross - commission);
   });
 }
