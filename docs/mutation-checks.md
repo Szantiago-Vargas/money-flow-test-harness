@@ -7,7 +7,8 @@ three DB tests (61-test baseline); mutations #7–#12 ran after the `003`
 hardening pass (103-test baseline — 32 unit + 71 db); mutations #13–#15 ran
 after the test-quality pass (105-test baseline — 32 unit + 73 db); mutations
 #16–#20 target the Phase 2 API (138-test baseline — 32 unit + 73 db + 33 api).
-Each mutation was applied, the relevant
+mutations #21–#23 ran after the Phase 2 review fixes (145-test baseline —
+32 unit + 73 db + 40 api). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -51,11 +52,15 @@ the result above.
 | 19 | API-level "bid must be strictly higher" check removed (`src/api/app.ts`) | `test:api` state-machine + concurrency files: **2 failed / 12 passed** — `bid not strictly higher… -> 422 BID_NOT_HIGHER` and concurrency (c) simultaneous equal bids |
 | 20 | "`amount_cents` must equal gross" check removed from payments (`src/api/app.ts`) | `test:api` state-machine + idempotency files: **2 failed / 13 passed** — `pay with wrong amount -> 422 AMOUNT_MISMATCH…` and `failed payment does not burn the key: wrong amount 422, same key + correct amount -> 201` |
 
-After reverting mutation #20 and recreating the database
+| 21 | `auction_id` removed from the payment payload hash (`src/api/app.ts`: back to `{"amount_cents":N}`) | `test:api` idempotency file: **1 failed / 6 passed** — the cross-auction test. Same key + same amount on a different auction now passes the hash comparison and is only stopped by the defensive `settlement.auction_id` backstop (different message: `…used for another auction` vs the by-design `…different payload`), so the exact-message assertion goes red precisely because the conflict is no longer _by payload design_ |
+| 22 | Schema `maximum: MAX_GROSS_CENTS` removed from `amount_cents` (bid + payment schemas, `src/api/app.ts`) | `test:api` state-machine file: **2 failed / 11 passed** — both `amount_cents = MAX_GROSS_CENTS + 1 -> 400` tests (bid surfaces a mapped 422 from the DB CHECK, payment surfaces `422 AMOUNT_MISMATCH`, instead of schema `400 VALIDATION_ERROR`) |
+| 23 | `ORDER BY amount_cents DESC` dropped from the close endpoint's winner query (`src/api/app.ts`; earliest bid wins instead) | `test:api` happy-path + state-machine + concurrency files: **3 failed / 19 passed** — happy path (highest bid was last), `close picks the highest bid even when it is neither first nor last` (direct-SQL bids 12000/18000/15000, added for this mutation), and deterministic race (ii) bid-first (close picks the earlier 12000 bid instead of the queued 15000) |
+
+After reverting mutation #23 against a fresh database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`004` apply, then a second `db:migrate` skips all four by checksum),
-the full suite is green again: `npm test` — 14 files, **138 passed**
-(32 unit + 73 db + 33 api).
+the full suite is green again: `npm test` — 14 files, **145 passed**
+(32 unit + 73 db + 40 api).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
 conservation CHECK, a missing terminal-state guard) each turn a specific,
