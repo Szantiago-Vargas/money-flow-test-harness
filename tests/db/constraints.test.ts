@@ -161,6 +161,34 @@ describe('winner integrity', () => {
   });
 });
 
+describe('anchored synthetic-email boundary (migration 003)', () => {
+  const INVALID_EMAILS = [
+    'a@example.com.evil.org',
+    'a@example.comcast.net',
+    'a@example.com@gmail.com',
+  ];
+
+  it.each(INVALID_EMAILS)('rejects seller_email %s', async (email) => {
+    const runId = runs.make('email-invalid-seller');
+    await expect(insertAuction(pool, runId, { sellerEmail: email })).rejects.toThrow(/check/i);
+  });
+
+  it.each(INVALID_EMAILS)('rejects bidder_email %s', async (email) => {
+    const runId = runs.make('email-invalid-bidder');
+    const auctionId = await insertAuction(pool, runId);
+    await expect(insertBid(pool, runId, auctionId, 15_000, email)).rejects.toThrow(/check/i);
+  });
+
+  it('accepts a@example.com for seller and bidder, case-insensitively', async () => {
+    const runId = runs.make('email-valid');
+    const auctionId = await insertAuction(pool, runId, { sellerEmail: 'a@example.com' });
+    await expect(insertBid(pool, runId, auctionId, 15_000, 'a@example.com')).resolves.toBeDefined();
+    await expect(
+      insertAuction(pool, runId, { sellerEmail: 'Seller@EXAMPLE.COM' }),
+    ).resolves.toBeDefined();
+  });
+});
+
 describe('bids checks', () => {
   it('rejects a zero bid and a negative bid', async () => {
     const runId = runs.make('bid-amount');
