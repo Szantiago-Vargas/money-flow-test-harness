@@ -11,16 +11,18 @@ reconciliation step with an AWS-style boundary (no AWS account needed),
 PostgreSQL to prove commission/settlement/invoice reconcile to the cent,
 (4) parallel-safe tests via per-run `test_run_id`, (5) GitHub Actions CI.
 
-Phase 1 (current) is only the foundation: money module, schema, migrations,
-unit + DB tests. Do not start later phases without being asked.
+Phases 1–3 are built (money module + schema, Fastify API, minimal UI +
+Playwright E2E with SQL assertions). Reconciliation (Phase 4) and CI come
+next, only when asked. Do not start later phases without being asked.
 
 ## Stack (decided — do not change without asking)
 
 Node.js 22 LTS + TypeScript (strict), single npm package · PostgreSQL 16
 (docker-compose locally, service container in CI) · Fastify + `pg` driver,
 **no ORM**, plain numbered SQL migrations with a tiny custom runner ·
-Vitest (two projects: `unit`, `db`) · Playwright (Chromium + Firefox,
-later phase) · minimal React + Vite UI (later phase) · ESLint + Prettier.
+Vitest (three projects: `unit`, `db`, `api`) · Playwright (Chromium +
+Firefox) · minimal React + Vite UI (`ui/`, Vite `/api` proxy to the API) ·
+ESLint + Prettier.
 Single currency USD; amounts are integer minor units (cents).
 
 ## OUT OF SCOPE (never build or add dependencies for these)
@@ -63,7 +65,16 @@ Synthetic only: `@example.com` emails, seeded deterministic generators
   import it; SQL uses the identical function or stored values. No divergent
   copies.
 - Tests first for the money module; boundary-value tests are mandatory.
-- No `waitForTimeout` in Playwright, ever (later phases). Web-first asserts.
+- No `waitForTimeout` in Playwright, ever (ESLint-enforced in `e2e/`).
+  Web-first asserts only; `expect.poll` solely for lagging DB reads.
+- UI rules: the browser **never computes money** — no commission/settlement
+  math in `ui/`; it only displays integer cents returned by the API (an
+  optional separate element may format `$` for humans, tests assert the
+  integer-cents elements). The run id comes from `?run=<test_run_id>` and
+  is sent as `X-Test-Run-Id` on **every** API request; missing run id shows
+  an error state and sends nothing. Every interactive element carries a
+  stable `data-testid`; API errors are shown via their stable `code`
+  (`data-testid="error-code"`). No router/CSS framework/UI kit.
 - Migrations: each file in its own transaction, checksum in a tracking
   table, fail loudly if an applied file changed, re-runs are idempotent.
 - Don't invent features; if ambiguous, ask one concise question + propose

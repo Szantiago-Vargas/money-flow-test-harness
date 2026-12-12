@@ -6,7 +6,7 @@ seller publishes a sale, bidders bid, the sale closes, payment posts, and
 commission / settlement / invoice must reconcile **to the cent**, including
 when checked directly in PostgreSQL with SQL.
 
-**Phases 1–2 (this state):** the foundation — a pure TypeScript money module
+**Phases 1–3 (this state):** the foundation — a pure TypeScript money module
 (integer cents, basis-point fees, documented round-half-up), a PostgreSQL
 schema whose constraints encode the same invariants, a checksum-tracking
 migration runner, unit + DB tests, and a Fastify API that enforces the state
@@ -62,11 +62,24 @@ curl -s -X POST localhost:3100/auctions/<id>/payments -H "X-Test-Run-Id: $RUN" -
 Full contract (status/error codes, payment check order, idempotency
 semantics, log shape): [`docs/api-contract.md`](docs/api-contract.md).
 
+## E2E (Phase 3)
+
+```bash
+npm run e2e:install   # download Chromium + Firefox (once)
+npm run test:e2e      # real browsers drive the UI; money asserted in SQL
+```
+
+Playwright starts the API (port 3100) and the UI (port 5173) itself; see
+[`docs/e2e-guide.md`](docs/e2e-guide.md) for runId fixtures, the
+no-`waitForTimeout` rule, and how to debug a failure with traces.
+
 ## Layout
 
 ```
 src/money/       pure money module (no I/O): commission, settlement, invoice
 src/api/         Fastify API (state machine + idempotent payments, plain SQL)
+ui/              minimal React+Vite UI (display only — never computes money)
+e2e/             Playwright (chromium + firefox) with direct SQL assertions
 src/db/pool.ts   pg pool + BIGINT→Number safe-integer parser (OID 20)
 migrations/      numbered SQL migrations, one transaction each
 scripts/         tiny migration runner (checksum per file, fail on drift)
