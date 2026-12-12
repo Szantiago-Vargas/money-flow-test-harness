@@ -44,7 +44,7 @@ describe('BIGINT -> JS parser (OID 20)', () => {
   it('throws instead of silently rounding an unsafe BIGINT value', async () => {
     // 2^53 + 1: cannot be represented exactly as a JS number.
     await expect(pool.query('SELECT 9007199254740993::bigint AS v')).rejects.toThrow(
-      /safe integer/,
+      /is not a safe integer and cannot be used as money/,
     );
   });
 });
@@ -53,6 +53,8 @@ describe('database enforces the MAX_GROSS_CENTS ceiling', () => {
   it('rejects storing a bid above MAX_GROSS_CENTS', async () => {
     const runId = runs.make('bigint-max-bid');
     const auctionId = await insertAuction(pool, runId);
-    await expect(insertBid(pool, runId, auctionId, MAX_GROSS_CENTS + 1)).rejects.toThrow(/check/i);
+    await expect(insertBid(pool, runId, auctionId, MAX_GROSS_CENTS + 1)).rejects.toThrow(
+      /violates check constraint "bids_amount_cents_check"/,
+    );
   });
 });

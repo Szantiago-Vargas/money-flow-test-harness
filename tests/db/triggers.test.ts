@@ -88,14 +88,14 @@ describe('settled auctions are terminal (default: BLOCKED)', () => {
     const { auctionId } = await settledAuction(runId);
     await expect(
       pool.query(`UPDATE auctions SET title = 'Tampered' WHERE id = $1`, [auctionId]),
-    ).rejects.toThrow(/settled/);
+    ).rejects.toThrow(/is settled and cannot be modified or deleted/);
   });
 
   it('blocks DELETE of a settled auction by default', async () => {
     const runId = runs.make('settled-delete-blocked');
     const { auctionId } = await settledAuction(runId);
     await expect(pool.query('DELETE FROM auctions WHERE id = $1', [auctionId])).rejects.toThrow(
-      /settled/,
+      /is settled and cannot be modified or deleted/,
     );
   });
 
@@ -125,10 +125,10 @@ describe('settlements and invoices are append-only (default: BLOCKED)', () => {
     const { settlementId } = await settledAuction(runId);
     await expect(
       pool.query('UPDATE settlements SET commission_cents = 0 WHERE id = $1', [settlementId]),
-    ).rejects.toThrow(/append-only/);
+    ).rejects.toThrow(/is append-only: UPDATE\/DELETE require the privileged-write escape hatch/);
     await expect(
       pool.query('DELETE FROM settlements WHERE id = $1', [settlementId]),
-    ).rejects.toThrow(/append-only/);
+    ).rejects.toThrow(/is append-only: UPDATE\/DELETE require the privileged-write escape hatch/);
   });
 
   it('blocks UPDATE and DELETE on invoices by default', async () => {
@@ -136,9 +136,9 @@ describe('settlements and invoices are append-only (default: BLOCKED)', () => {
     const { invoiceId } = await settledAuction(runId);
     await expect(
       pool.query('UPDATE invoices SET commission_cents = 0 WHERE id = $1', [invoiceId]),
-    ).rejects.toThrow(/append-only/);
+    ).rejects.toThrow(/is append-only: UPDATE\/DELETE require the privileged-write escape hatch/);
     await expect(pool.query('DELETE FROM invoices WHERE id = $1', [invoiceId])).rejects.toThrow(
-      /append-only/,
+      /is append-only: UPDATE\/DELETE require the privileged-write escape hatch/,
     );
   });
 
@@ -166,13 +166,17 @@ describe('bids require an open auction', () => {
     const auctionId = await insertAuction(pool, runId);
     const bidId = await insertBid(pool, runId, auctionId, 15_000);
     await closeAuction(pool, auctionId, bidId, 15_000);
-    await expect(insertBid(pool, runId, auctionId, 16_000)).rejects.toThrow(/not open/);
+    await expect(insertBid(pool, runId, auctionId, 16_000)).rejects.toThrow(
+      /is not open \(status = closed\)/,
+    );
   });
 
   it('rejects a bid on a settled auction', async () => {
     const runId = runs.make('bid-settled');
     const { auctionId } = await settledAuction(runId);
-    await expect(insertBid(pool, runId, auctionId, 16_000)).rejects.toThrow(/not open/);
+    await expect(insertBid(pool, runId, auctionId, 16_000)).rejects.toThrow(
+      /is not open \(status = settled\)/,
+    );
   });
 
   it('accepts a bid on an open auction', async () => {

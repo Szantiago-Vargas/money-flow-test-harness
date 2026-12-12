@@ -45,6 +45,8 @@ describe('SQL calc_commission_cents parity with TypeScript', () => {
   });
 
   it('rejects a gross above MAX_GROSS_CENTS (same guard as TypeScript)', async () => {
-    await expect(sqlCommission(MAX_GROSS_CENTS + 1, 100)).rejects.toThrow(/out of range/);
+    await expect(sqlCommission(MAX_GROSS_CENTS + 1, 100)).rejects.toThrow(
+      /calc_commission_cents: gross_cents 100000000001 out of range \[0, 100000000000\]/,
+    );
   });
 });
