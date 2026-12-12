@@ -16,7 +16,10 @@
  *   Invoice: invoice_total_cents === gross_cents, split as
  *   commission_cents + seller_net_cents.
  * - Inputs must be non-negative integers. Negatives, floats, NaN and
- *   out-of-range fees throw typed errors.
+ *   out-of-range fees throw typed errors. Negative zero (-0) is also
+ *   rejected: amounts have a single canonical zero, and a stray -0 coming
+ *   out of someone's arithmetic is a caller bug worth surfacing loudly
+ *   (Object.is(-0, 0) is false, so letting it through would poison equality).
  */
 
 /** Maximum gross amount in cents ($1,000,000,000.00). See header for the proof. */
@@ -60,7 +63,12 @@ export interface Invoice {
 }
 
 function assertValidGrossCents(grossCents: number): void {
-  if (typeof grossCents !== 'number' || !Number.isInteger(grossCents) || grossCents < 0) {
+  if (
+    typeof grossCents !== 'number' ||
+    !Number.isInteger(grossCents) ||
+    grossCents < 0 ||
+    Object.is(grossCents, -0)
+  ) {
     throw new InvalidAmountError(
       `gross_cents must be a non-negative integer number of cents, got: ${String(grossCents)}`,
     );
@@ -78,7 +86,8 @@ function assertValidFeeBps(feeBps: number): void {
     typeof feeBps !== 'number' ||
     !Number.isInteger(feeBps) ||
     feeBps < 0 ||
-    feeBps > MAX_FEE_BPS
+    feeBps > MAX_FEE_BPS ||
+    Object.is(feeBps, -0)
   ) {
     throw new InvalidFeeBpsError(
       `fee_bps must be an integer in [0, ${MAX_FEE_BPS}], got: ${String(feeBps)}`,
