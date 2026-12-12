@@ -45,6 +45,14 @@ async function closedAuction(testRunId: string): Promise<{ auctionId: string; bi
   return { auctionId, bidId };
 }
 
+async function settledAuction(testRunId: string): Promise<string> {
+  const { auctionId } = await closedAuction(testRunId);
+  await insertSettlement(pool, testRunId, auctionId, SETTLEMENT);
+  await insertInvoice(pool, testRunId, auctionId, INVOICE);
+  await settleAuction(pool, auctionId);
+  return auctionId;
+}
+
 describe('auction status transitions (migration 003)', () => {
   it('allows open -> closed and no-status-change updates', async () => {
     const runId = runs.make('transition-ok');
@@ -70,20 +78,33 @@ describe('auction status transitions (migration 003)', () => {
   it('rejects closed -> open', async () => {
     const runId = runs.make('transition-backwards');
     const { auctionId } = await closedAuction(runId);
+    // Winner/gross are cleared in the same UPDATE so the
+    // auctions_open_no_winner_check CHECK is satisfied and ONLY the
+    // transition rule can reject this.
     await expect(
-      pool.query(`UPDATE auctions SET status = 'open' WHERE id = $1`, [auctionId]),
-    ).rejects.toThrow(/invalid status transition|auctions_open_no_winner_check/);
+      pool.query(
+        `UPDATE auctions
+         SET status = 'open', winning_bid_id = NULL, gross_cents = NULL
+         WHERE id = $1`,
+        [auctionId],
+      ),
+    ).rejects.toThrow(/invalid status transition closed -> open/);
   });
 
-  it('rejects any transition out of settled', async () => {
-    const runId = runs.make('transition-out-of-settled');
-    const { auctionId } = await closedAuction(runId);
-    await insertSettlement(pool, runId, auctionId, SETTLEMENT);
-    await insertInvoice(pool, runId, auctionId, INVOICE);
-    await settleAuction(pool, auctionId);
+  it('rejects settled -> closed with the settled-terminal error', async () => {
+    const runId = runs.make('transition-settled-to-closed');
+    const auctionId = await settledAuction(runId);
     await expect(
       pool.query(`UPDATE auctions SET status = 'closed' WHERE id = $1`, [auctionId]),
-    ).rejects.toThrow(/settled|invalid status transition/);
+    ).rejects.toThrow(/is settled and cannot be modified or deleted/);
+  });
+
+  it('rejects settled -> open with the settled-terminal error', async () => {
+    const runId = runs.make('transition-settled-to-open');
+    const auctionId = await settledAuction(runId);
+    await expect(
+      pool.query(`UPDATE auctions SET status = 'open' WHERE id = $1`, [auctionId]),
+    ).rejects.toThrow(/is settled and cannot be modified or deleted/);
   });
 });
 
@@ -96,7 +117,7 @@ describe('immutable auction columns (migration 003)', () => {
   ])('rejects changing %s after creation', async (_label, sql) => {
     const runId = runs.make('immutable');
     const auctionId = await insertAuction(pool, runId);
-    await expect(pool.query(sql, [auctionId])).rejects.toThrow(/immutable/);
+    await expect(pool.query(sql, [auctionId])).rejects.toThrow(/are immutable after creation/);
   });
 
   it('rejects changing the auction id', async () => {
@@ -104,7 +125,7 @@ describe('immutable auction columns (migration 003)', () => {
     const auctionId = await insertAuction(pool, runId);
     await expect(
       pool.query('UPDATE auctions SET id = $2 WHERE id = $1', [auctionId, randomUUID()]),
-    ).rejects.toThrow(/immutable/);
+    ).rejects.toThrow(/are immutable after creation/);
   });
 
   it('freezes winning_bid_id and gross_cents once the auction leaves open', async () => {
@@ -126,21 +147,27 @@ describe('closed -> settled requires settlement and invoice first (migration 003
   it('rejects settling with neither row present', async () => {
     const runId = runs.make('settle-gate-none');
     const { auctionId } = await closedAuction(runId);
-    await expect(settleAuction(pool, auctionId)).rejects.toThrow(/settlement and invoice/);
+    await expect(settleAuction(pool, auctionId)).rejects.toThrow(
+      /cannot settle before its settlement and invoice rows exist/,
+    );
   });
 
   it('rejects settling with only a settlement', async () => {
     const runId = runs.make('settle-gate-settlement-only');
     const { auctionId } = await closedAuction(runId);
     await insertSettlement(pool, runId, auctionId, SETTLEMENT);
-    await expect(settleAuction(pool, auctionId)).rejects.toThrow(/settlement and invoice/);
+    await expect(settleAuction(pool, auctionId)).rejects.toThrow(
+      /cannot settle before its settlement and invoice rows exist/,
+    );
   });
 
   it('rejects settling with only an invoice', async () => {
     const runId = runs.make('settle-gate-invoice-only');
     const { auctionId } = await closedAuction(runId);
     await insertInvoice(pool, runId, auctionId, INVOICE);
-    await expect(settleAuction(pool, auctionId)).rejects.toThrow(/settlement and invoice/);
+    await expect(settleAuction(pool, auctionId)).rejects.toThrow(
+      /cannot settle before its settlement and invoice rows exist/,
+    );
   });
 
   it('allows settling once both rows exist', async () => {
@@ -157,7 +184,7 @@ describe('settlement/invoice INSERT only while closed (migration 003)', () => {
     const runId = runs.make('financial-open-settlement');
     const auctionId = await insertAuction(pool, runId);
     await expect(insertSettlement(pool, runId, auctionId, SETTLEMENT)).rejects.toThrow(
-      /requires auction .* to be closed/,
+      /requires auction .* to be closed \(status = open\)/,
     );
   });
 
@@ -165,7 +192,7 @@ describe('settlement/invoice INSERT only while closed (migration 003)', () => {
     const runId = runs.make('financial-open-invoice');
     const auctionId = await insertAuction(pool, runId);
     await expect(insertInvoice(pool, runId, auctionId, INVOICE)).rejects.toThrow(
-      /requires auction .* to be closed/,
+      /requires auction .* to be closed \(status = open\)/,
     );
   });
 
@@ -175,19 +202,30 @@ describe('settlement/invoice INSERT only while closed (migration 003)', () => {
     await insertSettlement(pool, runId, auctionId, SETTLEMENT);
     await insertInvoice(pool, runId, auctionId, INVOICE);
     await settleAuction(pool, auctionId);
-    await expect(insertSettlement(pool, runId, auctionId, SETTLEMENT)).rejects.toThrow(/closed/);
+    await expect(insertSettlement(pool, runId, auctionId, SETTLEMENT)).rejects.toThrow(
+      /requires auction .* to be closed \(status = settled\)/,
+    );
   });
 });
 
-describe('TRUNCATE is blocked by default (migration 003)', () => {
-  it.each(['auctions', 'settlements', 'invoices'])(
-    'blocks TRUNCATE %s without the privileged setting',
-    async (table) => {
-      const runId = runs.make(`truncate-${table}`);
-      await insertAuction(pool, runId);
-      // CASCADE so the FK "referenced table" refusal is not what blocks us —
-      // the statement-level guard trigger must be what raises.
-      await expect(pool.query(`TRUNCATE ${table} CASCADE`)).rejects.toThrow(/TRUNCATE/);
-    },
-  );
+describe('TRUNCATE guards exist in the shared database (non-destructive)', () => {
+  // The destructive TRUNCATE assertions live in truncate-scratch.test.ts
+  // against a disposable database. Here we only prove, without touching
+  // any data, that the three BEFORE TRUNCATE statement triggers are
+  // installed on the shared schema.
+  it('has a BEFORE TRUNCATE statement trigger on auctions, settlements and invoices', async () => {
+    const result = await pool.query<{ table: string; def: string }>(`
+      SELECT c.relname AS table, pg_get_triggerdef(t.oid) AS def
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE NOT t.tgisinternal
+        AND t.tgname IN ('auctions_no_truncate', 'settlements_no_truncate', 'invoices_no_truncate')
+      ORDER BY c.relname
+    `);
+    expect(result.rows.map((row) => row.table)).toEqual(['auctions', 'invoices', 'settlements']);
+    for (const row of result.rows) {
+      expect(row.def).toMatch(/BEFORE TRUNCATE/);
+      expect(row.def).toMatch(/FOR EACH STATEMENT/);
+    }
+  });
 });
