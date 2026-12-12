@@ -83,13 +83,11 @@ export default function App() {
   const [bidderEmail, setBidderEmail] = useState('bidder@example.com');
   const [bidAmountCents, setBidAmountCents] = useState('15000');
   const [payAmountCents, setPayAmountCents] = useState('15000');
-  const [paySubmitting, setPaySubmitting] = useState(false);
 
   // Idempotency-Key lifecycle: generated on the first submit of a payment
   // attempt (auction + amount), kept stable across retries of that same
   // attempt, regenerated only when the auction or the amount changes.
   const payAttemptRef = useRef<{ key: string; auctionId: string; amount: number } | null>(null);
-  const payInFlightRef = useRef(false);
 
   async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!runId) {
@@ -225,9 +223,10 @@ export default function App() {
 
   async function handlePay(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!auction || payInFlightRef.current) return;
-    payInFlightRef.current = true;
-    setPaySubmitting(true);
+    if (!auction) return;
+    // Deliberately no in-flight disabling/guarding: a double-submit must
+    // reach the API so the stable Idempotency-Key (below) is what protects
+    // against duplicate settlement — and E2E can prove it from the wire.
     try {
       const amount = Number(payAmountCents);
       let attempt = payAttemptRef.current;
@@ -246,9 +245,6 @@ export default function App() {
       setError(null);
     } catch (err) {
       showError(err);
-    } finally {
-      payInFlightRef.current = false;
-      setPaySubmitting(false);
     }
   }
 
@@ -308,7 +304,7 @@ export default function App() {
       {auction ? (
         <section>
           <h2>Auction</h2>
-          <p data-testid="auction-id">auction_id: {auction.id}</p>
+          <p data-testid="auction-id">{auction.id}</p>
           <p data-testid="auction-status">status: {auction.status}</p>
           <p data-testid="gross-cents">
             gross_cents: {auction.gross_cents === null ? '-' : auction.gross_cents}
@@ -362,7 +358,7 @@ export default function App() {
               value={payAmountCents}
               onChange={(e) => setPayAmountCents(e.target.value)}
             />
-            <button type="submit" data-testid="pay-button" disabled={paySubmitting}>
+            <button type="submit" data-testid="pay-button">
               Pay
             </button>
           </form>
