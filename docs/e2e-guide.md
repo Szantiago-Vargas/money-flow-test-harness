@@ -78,6 +78,29 @@ observing state. E2E tests here therefore use only:
 An ESLint `no-restricted-syntax` rule over `e2e/**` fails `npm run lint`
 if `waitForTimeout`, `waitForSelector`, `test.only` or `test.skip` appear.
 
+## Decisive tests vs smoke tests
+
+Double-submit protection has two **decisive** E2E tests in
+`e2e/idempotency.spec.ts`, and they are the proof for it:
+
+1. **The key-equality dblclick test** — captures every outgoing
+   `POST /payments` request and asserts all of them carry the _same_
+   non-empty `Idempotency-Key` (`new Set(keys).size === 1`), every response
+   is 200/201, and the DB ends with exactly 1 settlement + 1 invoice. This
+   is the test that goes red under mutation #26 (new key per click:
+   `Set` size 2) _by itself_, with no help from the sequential test.
+2. **The sequential re-submit test** — submits the same attempt twice in a
+   row and asserts the UI ends on the same replayed result with no error.
+   Decisive for key _stability across retries_ (a new key per submit would
+   surface `ALREADY_SETTLED` here).
+
+**Smoke tests** (fast regression guards, not the proof for races or
+idempotency): `missing-run.spec.ts` (error state + zero API requests),
+`isolation.spec.ts` (cross-run `NOT_FOUND` shape), and the retained
+non-deterministic `Promise.all` bid-vs-close race in the API concurrency
+suite — useful as a broad consistency check, while the _deterministic_
+locked-order variants are the decisive race tests there.
+
 ## Page object
 
 `e2e/pages/AuctionPage.ts` wraps the one-page UI so tests read like

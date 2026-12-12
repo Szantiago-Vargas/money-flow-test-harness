@@ -59,10 +59,19 @@ the result above.
 
 | 24 | UI displays a browser-computed floor commission (`Math.floor(gross_cents * fee_bps / 10_000)`) instead of the API's `commission_cents` (`ui/src/App.tsx`, display only) | E2E chromium rounding file: **2 failed / 3 passed** — the exact-.5 case and the 836.991 case. The comparison that catches it is **UI-displayed cents vs API/DB**: the captured raw API JSON already equals the DB/oracle values (those assertions pass), then the displayed integer differs. The happy path (exact 1500) cannot catch it, which is precisely why the rounding cases exist |
 | 25 | API skips the `closed -> settled` UPDATE in the payment transaction (`src/api/app.ts`) | E2E chromium happy path: **1 failed** — DB assertion `status = settled` (the row stays `closed` while the API body/UI claim `settled`). (A first attempt removed only part of the statement and broke API startup — invalid run, discarded and repeated with the complete statement removed) |
-| 26 | UI generates a **new** Idempotency-Key on every Pay submit (`ui/src/App.tsx`) | E2E chromium idempotency file: **1 failed / 1 passed** — the sequential re-submit test goes red (`ALREADY_SETTLED` error becomes visible instead of a consistent replay result, because the second submit is a new key on a settled auction). The dblclick test passes under this mutation by design: it asserts final DB state only, and in-flight disabling/replay both satisfy it — the sequential test is the decisive one |
+| 26 | UI generates a **new** Idempotency-Key on every Pay submit (`ui/src/App.tsx`) | E2E chromium idempotency file: **1 failed / 1 passed** originally — the sequential re-submit test went red (`ALREADY_SETTLED` visible). **Re-run after Part A hardening** (dblclick now captures outgoing keys and the UI no longer disables/guards in-flight submits): the dblclick test goes red **by itself** (`new Set(keys).size` expected 1, received 2), and the sequential test remains red — both idempotency tests are now decisive against this mutation |
 | 27 | `X-Test-Run-Id` header removed from the UI's initial auction load request (`ui/src/App.tsx`, `?auction=` fetch only) | E2E chromium isolation file: **1 failed** — expected error code `NOT_FOUND`, received `MISSING_TEST_RUN_ID` |
 
-After reverting mutation #27 against a fresh database
+| 28 | `X-Test-Run-Id` header removed from the **bids** request only (`ui/src/App.tsx` `apiFetch`, path-filtered) | E2E chromium full-flow + state-machine files: **4 failed / 1 passed** — every bid-dependent test fails (bid returns 400, UI error-code `MISSING_TEST_RUN_ID`, bid list stays empty); only the no-bid close test passes, which never bids |
+| 29 | `X-Test-Run-Id` header removed from the **close** request only | E2E chromium full-flow: **1 failed** — close returns 400 (`MISSING_TEST_RUN_ID`), status stays `open`, the `closed` web-first assertion times out |
+| 30 | `X-Test-Run-Id` header removed from the **payments** request only | E2E chromium full-flow: **1 failed** — payment returns 400 (`MISSING_TEST_RUN_ID`), the result panel never appears (web-first visibility assertion times out) |
+
+Together with #27 (initial load) every UI route's run-id header is covered
+by a mutation-proven test: initial GET (#27), bids (#28), close (#29),
+payments (#30); create-auction uses the same shared `apiFetch` header and
+every flow above breaks at creation if it is removed.
+
+After reverting mutation #30 against a fresh database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`004` apply, then a second `db:migrate` skips all four by checksum),
 the full suite is green again: `npm test` — 14 files, **145 passed**
