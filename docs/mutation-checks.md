@@ -8,7 +8,8 @@ hardening pass (103-test baseline — 32 unit + 71 db); mutations #13–#15 ran
 after the test-quality pass (105-test baseline — 32 unit + 73 db); mutations
 #16–#20 target the Phase 2 API (138-test baseline — 32 unit + 73 db + 33 api).
 mutations #21–#23 ran after the Phase 2 review fixes (145-test baseline —
-32 unit + 73 db + 40 api). Each mutation was applied, the relevant
+32 unit + 73 db + 40 api); mutations #24–#27 target the Phase 3 UI/E2E
+(145 `npm test` tests + 14 Playwright cases per browser). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -56,11 +57,17 @@ the result above.
 | 22 | Schema `maximum: MAX_GROSS_CENTS` removed from `amount_cents` (bid + payment schemas, `src/api/app.ts`) | `test:api` state-machine file: **2 failed / 11 passed** — both `amount_cents = MAX_GROSS_CENTS + 1 -> 400` tests (bid surfaces a mapped 422 from the DB CHECK, payment surfaces `422 AMOUNT_MISMATCH`, instead of schema `400 VALIDATION_ERROR`) |
 | 23 | `ORDER BY amount_cents DESC` dropped from the close endpoint's winner query (`src/api/app.ts`; earliest bid wins instead) | `test:api` happy-path + state-machine + concurrency files: **3 failed / 19 passed** — happy path (highest bid was last), `close picks the highest bid even when it is neither first nor last` (direct-SQL bids 12000/18000/15000, added for this mutation), and deterministic race (ii) bid-first (close picks the earlier 12000 bid instead of the queued 15000) |
 
-After reverting mutation #23 against a fresh database
+| 24 | UI displays a browser-computed floor commission (`Math.floor(gross_cents * fee_bps / 10_000)`) instead of the API's `commission_cents` (`ui/src/App.tsx`, display only) | E2E chromium rounding file: **2 failed / 3 passed** — the exact-.5 case and the 836.991 case. The comparison that catches it is **UI-displayed cents vs API/DB**: the captured raw API JSON already equals the DB/oracle values (those assertions pass), then the displayed integer differs. The happy path (exact 1500) cannot catch it, which is precisely why the rounding cases exist |
+| 25 | API skips the `closed -> settled` UPDATE in the payment transaction (`src/api/app.ts`) | E2E chromium happy path: **1 failed** — DB assertion `status = settled` (the row stays `closed` while the API body/UI claim `settled`). (A first attempt removed only part of the statement and broke API startup — invalid run, discarded and repeated with the complete statement removed) |
+| 26 | UI generates a **new** Idempotency-Key on every Pay submit (`ui/src/App.tsx`) | E2E chromium idempotency file: **1 failed / 1 passed** — the sequential re-submit test goes red (`ALREADY_SETTLED` error becomes visible instead of a consistent replay result, because the second submit is a new key on a settled auction). The dblclick test passes under this mutation by design: it asserts final DB state only, and in-flight disabling/replay both satisfy it — the sequential test is the decisive one |
+| 27 | `X-Test-Run-Id` header removed from the UI's initial auction load request (`ui/src/App.tsx`, `?auction=` fetch only) | E2E chromium isolation file: **1 failed** — expected error code `NOT_FOUND`, received `MISSING_TEST_RUN_ID` |
+
+After reverting mutation #27 against a fresh database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`004` apply, then a second `db:migrate` skips all four by checksum),
 the full suite is green again: `npm test` — 14 files, **145 passed**
-(32 unit + 73 db + 40 api).
+(32 unit + 73 db + 40 api), and `test:e2e` — **14 passed per browser**
+(chromium + firefox).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
 conservation CHECK, a missing terminal-state guard) each turn a specific,
