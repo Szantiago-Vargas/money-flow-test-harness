@@ -14,15 +14,17 @@ afterAll(async () => {
 });
 
 /**
- * Poll pg_stat_activity until the bidder backend is observed waiting on a
- * lock. Deterministic: we wait for an observable database state (with a
- * hard timeout), never for a guessed duration. No sleeps-and-hope.
+ * Poll pg_stat_activity until the bidder backend — identified by its own
+ * pid, captured via pg_backend_pid() on connection B — is observed waiting
+ * on a lock. Deterministic: we wait for an observable database state (with
+ * a hard timeout), never for a guessed duration. No sleeps-and-hope.
  */
-async function waitForBidderBlocked(): Promise<void> {
+async function waitForBidderBlocked(bidderPid: number): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
     const result = await pool.query<{ wait_event_type: string | null }>(
-      `SELECT wait_event_type FROM pg_stat_activity WHERE application_name = 'harness-bidder'`,
+      'SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1',
+      [bidderPid],
     );
     if (result.rows[0]?.wait_event_type === 'Lock') {
       return;
@@ -47,6 +49,8 @@ describe('bid vs close race (migration 003)', () => {
       await closer.query(`SET application_name = 'harness-closer'`);
       await bidder.query(`SET application_name = 'harness-bidder'`);
       await bidder.query(`SET lock_timeout = '10s'`);
+      const pidResult = await bidder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const bidderPid = pidResult.rows[0]!.pid;
 
       // Connection A: close the auction inside a transaction, leave it open.
       await closer.query('BEGIN');
@@ -73,7 +77,7 @@ describe('bid vs close race (migration 003)', () => {
           },
         );
 
-      await waitForBidderBlocked();
+      await waitForBidderBlocked(bidderPid);
       expect(outcome).toBeUndefined(); // still blocked, nothing decided yet
 
       await closer.query('COMMIT');
@@ -81,7 +85,9 @@ describe('bid vs close race (migration 003)', () => {
 
       // After the close commits, the bid is rejected against the closed row.
       expect(outcome).toMatchObject({ ok: false });
-      expect((outcome as { error: Error }).error.message).toMatch(/not open/);
+      expect((outcome as { error: Error }).error.message).toMatch(
+        /is not open \(status = closed\)/,
+      );
 
       // And no second bid row landed.
       const count = await pool.query<{ n: number }>(
