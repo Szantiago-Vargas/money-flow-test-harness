@@ -4,7 +4,8 @@ Manual mutation testing, actually performed against this suite on 2026-12-11.
 Mutations #1–#5 ran against the original baseline (`npm test` green, 58 tests
 — 18 unit + 40 db); mutation #6 is a follow-up run after migration `002` added
 three DB tests (61-test baseline); mutations #7–#12 ran after the `003`
-hardening pass (103-test baseline — 32 unit + 71 db). Each mutation was applied, the relevant
+hardening pass (103-test baseline — 32 unit + 71 db); mutations #13–#15 ran
+after the test-quality pass (105-test baseline — 32 unit + 73 db). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -33,16 +34,20 @@ the checksum guard.
 | 11 | `FOR SHARE` lock removed from `guard_bid_insert` (`migrations/003_hardening.sql`), fresh DB, re-migrate | `test:db`: **2 failed / 69 passed** — the bid-vs-close race test fails with `bidder connection was never observed blocked on a lock` (10 s poll deadline; the bid completes against the stale `open` snapshot instead of blocking). Collateral: `blocks TRUNCATE auctions…` also failed in the full parallel run, waiting on the closer transaction the mutated test holds open until its deadline; in a 2-file subset it passed (9.7 s). Timing collateral of the mutation, not a coverage gap in the truncate guard |
 | 12 | Status-transition rule removed from `guard_auction_update` (`migrations/003_hardening.sql`), fresh DB, re-migrate | `test:db`: **1 failed / 70 passed** — `rejects open -> settled (skipping closed)`; the direct hop succeeds again |
 
+| 13 | Only the `closed -> open` rule removed from the transition trigger (allowed list in `guard_auction_update`, `migrations/003_hardening.sql`), fresh DB, re-migrate | `test:db`: **1 failed / 72 passed** — `rejects closed -> open`. The UPDATE is still rejected, but by the winner-freeze rule (`winning_bid_id and gross_cents are immutable once the auction leaves open`), so the exact-message assertion (`invalid status transition closed -> open`) goes red: the tightened test pins the transition rule itself, not just any rejection |
+| 14 | Immutability of `fee_bps` removed from `guard_auction_update` (`migrations/003_hardening.sql`), fresh DB, re-migrate | `test:db`: **1 failed / 72 passed** — `rejects changing fee_bps after creation`; the UPDATE now succeeds |
+| 15 | `invoices_no_truncate` trigger dropped (`migrations/003_hardening.sql`), fresh DB, re-migrate | `test:db`: **2 failed / 71 passed** — `blocks TRUNCATE invoices CASCADE…` (scratch DB) and `has a BEFORE TRUNCATE statement trigger on auctions, settlements and invoices` (shared DB, `pg_trigger` existence test). Suite duration **2.01 s**: no AccessExclusive stall, and the now-unblocked TRUNCATE only ever hit the disposable scratch database |
+
 Note on #7: a first attempt was invalid — it ran against a stale database
 (local port-forwarding anomaly on this machine) and misleadingly passed
 71/71. It was discarded, rerun against a verified fresh database, and produced
 the result above.
 
-After reverting mutation #12 and recreating the database
+After reverting mutation #15 and recreating the database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`003` apply, then a second `db:migrate` skips all three by checksum),
-the full suite is green again: `npm test` — 7 files, **103 passed**
-(32 unit + 71 db).
+the full suite is green again: `npm test` — 8 files, **105 passed**
+(32 unit + 73 db).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
 conservation CHECK, a missing terminal-state guard) each turn a specific,
