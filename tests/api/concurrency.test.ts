@@ -97,6 +97,64 @@ describe('payment concurrency', () => {
   });
 });
 
+describe('payment row lock (deterministic)', () => {
+  it('payment waits on SELECT ... FOR UPDATE when the auction row is locked elsewhere', async () => {
+    const runId = ctx.runs.make('conc-payment-lock');
+    const { auctionId, grossCents } = await closedWithBid(runId);
+
+    const locker = await ctx.pool.connect();
+    let paymentOutcome: { statusCode: number } | undefined;
+    let paymentError: unknown;
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM auctions WHERE id = $1 FOR UPDATE', [auctionId]);
+
+      const paymentSettled = pay(ctx.app, runId, auctionId, 'lock-wait-key', grossCents).then(
+        (res) => {
+          paymentOutcome = res;
+        },
+        (error: unknown) => {
+          paymentError = error;
+        },
+      );
+
+      // Poll pg_stat_activity until a backend is observed waiting on a lock
+      // running the auction SELECT ... FOR UPDATE. The locker holds its
+      // transaction open until we observe this, so the window cannot be
+      // missed: deterministic, no sleeps-and-hope (10 ms poll interval,
+      // hard deadline only as a failure bound).
+      const deadline = Date.now() + 10_000;
+      let observed = false;
+      while (!observed && Date.now() < deadline) {
+        const waiting = await ctx.pool.query(
+          `SELECT pid FROM pg_stat_activity
+           WHERE wait_event_type = 'Lock'
+             AND pid <> pg_backend_pid()
+             AND query ILIKE '%FROM auctions%'
+             AND query ILIKE '%FOR UPDATE%'`,
+        );
+        observed = waiting.rows.length > 0;
+        if (!observed) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+      expect(observed).toBe(true);
+      expect(paymentOutcome).toBeUndefined();
+      expect(paymentError).toBeUndefined();
+
+      await locker.query('ROLLBACK');
+      await paymentSettled;
+      expect(paymentError).toBeUndefined();
+      expect(paymentOutcome!.statusCode).toBe(201);
+      expect(await counts(auctionId)).toEqual({ settlements: 1, invoices: 1 });
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined);
+      await locker.query('DISCARD ALL').catch(() => undefined);
+      locker.release();
+    }
+  });
+});
+
 describe('bid concurrency', () => {
   it('(c) simultaneous bids with the same amount -> exactly one accepted (201), the rest 422 BID_NOT_HIGHER', async () => {
     const runId = ctx.runs.make('conc-bids');
