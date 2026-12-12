@@ -9,7 +9,9 @@ after the test-quality pass (105-test baseline — 32 unit + 73 db); mutations
 #16–#20 target the Phase 2 API (138-test baseline — 32 unit + 73 db + 33 api).
 mutations #21–#23 ran after the Phase 2 review fixes (145-test baseline —
 32 unit + 73 db + 40 api); mutations #24–#27 target the Phase 3 UI/E2E
-(145 `npm test` tests + 14 Playwright cases per browser). Each mutation was applied, the relevant
+(145 `npm test` tests + 14 Playwright cases per browser); mutations #31–#36
+target the Phase 4 reconciliation handler (172-test baseline — 32 unit +
+73 db + 40 api + 27 recon). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -71,12 +73,18 @@ by a mutation-proven test: initial GET (#27), bids (#28), close (#29),
 payments (#30); create-auction uses the same shared `apiFetch` header and
 every flow above breaks at creation if it is removed.
 
-After reverting mutation #30 against a fresh database
+| 31 | Commission recomputed with floor (`Math.floor(gross * fee_bps / 10_000)`) instead of `calcCommissionCents` in the handler (`src/recon/handler.ts`) | `test:recon` handler file: **10 failed / 5 passed** — the clean 12345@678 case (expected 837) false-positives, and the tamper/missing/batch/gross/isolation/log tests cascade from the wrong expected value |
+| 32 | `test_run_id` filter dropped from the handler's **auctions** query (`src/recon/handler.ts`) | `test:recon` parallel-isolation test: **1 failed** — run A's report now also contains run B's settled auction and its `MISSING_INVOICE` discrepancy |
+| 33 | Gross-vs-winning-bid check removed (`src/recon/handler.ts` §3b) | `test:recon` gross-vs-bid test: **1 failed** — the tampered `auctions.gross_cents` (+1) goes unreported |
+| 34 | Invoice-vs-settlement breakdown check removed (`src/recon/handler.ts` §4) | `test:recon` invoice-only tamper test (ii): **1 failed** — the 1-cent invoice move is no longer reported |
+| 35 | Handler trusts the stored commission instead of recomputing (`expected = dbSettlement.commission_cents`) | `test:recon` settlement-only tamper test (i): **1 failed** — `SETTLEMENT_COMMISSION_MISMATCH` disappears (the invoice-breakdown shadow appears instead, a different code than asserted) |
+| 36 | `READ ONLY` removed from the handler transaction (`BEGIN` instead of `BEGIN TRANSACTION READ ONLY`) | `test:recon` read-only proof test: **1 failed** — the write attempt is no longer rejected with `read-only transaction` |
+
+After reverting mutation #36 against a fresh database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`004` apply, then a second `db:migrate` skips all four by checksum),
-the full suite is green again: `npm test` — 14 files, **145 passed**
-(32 unit + 73 db + 40 api), and `test:e2e` — **14 passed per browser**
-(chromium + firefox).
+the full suite is green again: `npm test` — 17 files, **172 passed**
+(32 unit + 73 db + 40 api + 27 recon).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
 conservation CHECK, a missing terminal-state guard) each turn a specific,
