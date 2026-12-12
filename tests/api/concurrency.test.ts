@@ -155,6 +155,163 @@ describe('payment row lock (deterministic)', () => {
   });
 });
 
+/**
+ * Poll pg_stat_activity until some backend is observed waiting on a lock
+ * while running an auctions SELECT ... FOR UPDATE. The locker transaction
+ * is held open by the test until this is observed, so the window cannot be
+ * missed (10 ms poll interval; the deadline is only a failure bound).
+ */
+async function observeForUpdateWaiter(): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const waiting = await ctx.pool.query(
+      `SELECT pid FROM pg_stat_activity
+       WHERE wait_event_type = 'Lock'
+         AND pid <> pg_backend_pid()
+         AND query ILIKE '%FROM auctions%'
+         AND query ILIKE '%FOR UPDATE%'`,
+    );
+    if (waiting.rows.length > 0) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error('no backend was observed waiting on the auction FOR UPDATE lock');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+type InjectResponse = Awaited<ReturnType<typeof placeBid>>;
+
+describe('bid vs close race (deterministic, both orders)', () => {
+  it('(i) close first: close queued on the lock wins over a later bid, which is then rejected 409', async () => {
+    const runId = ctx.runs.make('race-close-first');
+    const auction = await createAuction(ctx.app, runId, { starting_price_cents: 10_000 });
+    const initialBid = await placeBidOk(ctx.app, runId, auction.id, 12_000);
+
+    const locker = await ctx.pool.connect();
+    let closeRes: InjectResponse | undefined;
+    let bidRes: InjectResponse | undefined;
+    const pending: Array<Promise<unknown>> = [];
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM auctions WHERE id = $1 FOR UPDATE', [auction.id]);
+
+      // Fire the close first; it must queue on the locker-held row lock.
+      pending.push(
+        closeAuctionRequest(ctx.app, runId, auction.id).then(
+          (res) => {
+            closeRes = res;
+          },
+          () => undefined,
+        ),
+      );
+      await observeForUpdateWaiter();
+
+      // Now fire the bid; it queues behind the close.
+      pending.push(
+        placeBid(ctx.app, runId, auction.id, 15_000).then(
+          (res) => {
+            bidRes = res;
+          },
+          () => undefined,
+        ),
+      );
+
+      await locker.query('ROLLBACK');
+      await Promise.all(pending);
+
+      expect(closeRes!.statusCode).toBe(200);
+      expect(bidRes!.statusCode).toBe(409);
+      expect((bidRes!.json() as ErrorBody).error.code).toBe('AUCTION_NOT_OPEN');
+
+      const state = await ctx.pool.query<{
+        status: string;
+        winning_bid_id: string | null;
+        gross_cents: number | null;
+      }>('SELECT status, winning_bid_id, gross_cents FROM auctions WHERE id = $1', [auction.id]);
+      expect(state.rows[0]).toEqual({
+        status: 'closed',
+        winning_bid_id: initialBid.id,
+        gross_cents: 12_000,
+      });
+      const bids = await ctx.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM bids WHERE auction_id = $1',
+        [auction.id],
+      );
+      expect(bids.rows[0]!.n).toBe(1);
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined);
+      await locker.query('DISCARD ALL').catch(() => undefined);
+      locker.release();
+    }
+  });
+
+  it('(ii) bid first: bid queued on the lock wins, inserts, and the close then picks it up', async () => {
+    const runId = ctx.runs.make('race-bid-first');
+    const auction = await createAuction(ctx.app, runId, { starting_price_cents: 10_000 });
+    await placeBidOk(ctx.app, runId, auction.id, 12_000);
+
+    const locker = await ctx.pool.connect();
+    let bidRes: InjectResponse | undefined;
+    let closeRes: InjectResponse | undefined;
+    const pending: Array<Promise<unknown>> = [];
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM auctions WHERE id = $1 FOR UPDATE', [auction.id]);
+
+      // Fire the bid first; it must queue on the locker-held row lock.
+      pending.push(
+        placeBid(ctx.app, runId, auction.id, 15_000).then(
+          (res) => {
+            bidRes = res;
+          },
+          () => undefined,
+        ),
+      );
+      await observeForUpdateWaiter();
+
+      // Now fire the close; it queues behind the bid.
+      pending.push(
+        closeAuctionRequest(ctx.app, runId, auction.id).then(
+          (res) => {
+            closeRes = res;
+          },
+          () => undefined,
+        ),
+      );
+
+      await locker.query('ROLLBACK');
+      await Promise.all(pending);
+
+      expect(bidRes!.statusCode).toBe(201);
+      expect(closeRes!.statusCode).toBe(200);
+
+      const state = await ctx.pool.query<{
+        status: string;
+        winning_bid_id: string | null;
+        gross_cents: number | null;
+      }>('SELECT status, winning_bid_id, gross_cents FROM auctions WHERE id = $1', [auction.id]);
+      const topBid = await ctx.pool.query<{ id: string }>(
+        'SELECT id FROM bids WHERE auction_id = $1 ORDER BY amount_cents DESC LIMIT 1',
+        [auction.id],
+      );
+      expect(state.rows[0]!.status).toBe('closed');
+      expect(state.rows[0]!.winning_bid_id).toBe(topBid.rows[0]!.id);
+      expect(state.rows[0]!.gross_cents).toBe(15_000);
+      const bids = await ctx.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM bids WHERE auction_id = $1',
+        [auction.id],
+      );
+      expect(bids.rows[0]!.n).toBe(2);
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined);
+      await locker.query('DISCARD ALL').catch(() => undefined);
+      locker.release();
+    }
+  });
+});
+
 describe('bid concurrency', () => {
   it('(c) simultaneous bids with the same amount -> exactly one accepted (201), the rest 422 BID_NOT_HIGHER', async () => {
     const runId = ctx.runs.make('conc-bids');

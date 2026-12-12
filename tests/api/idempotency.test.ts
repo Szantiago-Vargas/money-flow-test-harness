@@ -115,6 +115,29 @@ describe('payment idempotency (sequential)', () => {
     expect(await countRows('invoices', auctionId)).toBe(1);
   });
 
+  it('same key + same amount but a DIFFERENT auction -> 409 IDEMPOTENCY_CONFLICT by payload design, no rows on either auction', async () => {
+    const runId = ctx.runs.make('idem-cross-auction');
+    const first = await closedAuction(runId);
+    const paidFirst = await pay(ctx.app, runId, first.auctionId, 'cross-key', first.grossCents);
+    expect(paidFirst.statusCode).toBe(201);
+
+    const second = await closedAuction(runId);
+    // Same key, same amount, different auction id: the auction_id inside
+    // the canonical payload hash differs, so this conflicts by design at
+    // the hash comparison (message: different payload) — not via the
+    // defensive settlement.auction_id backstop (different message).
+    const cross = await pay(ctx.app, runId, second.auctionId, 'cross-key', second.grossCents);
+    expect(cross.statusCode).toBe(409);
+    const body = cross.json() as ErrorBody;
+    expect(body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(body.error.message).toBe('Idempotency key already used with a different payload');
+
+    expect(await countRows('settlements', second.auctionId)).toBe(0);
+    expect(await countRows('invoices', second.auctionId)).toBe(0);
+    expect(await countRows('settlements', first.auctionId)).toBe(1);
+    expect(await countRows('invoices', first.auctionId)).toBe(1);
+  });
+
   it('failed payment does not burn the key: wrong amount 422, same key + correct amount -> 201', async () => {
     const runId = ctx.runs.make('idem-retry-amount');
     const { auctionId, grossCents } = await closedAuction(runId);

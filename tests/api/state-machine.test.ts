@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MAX_GROSS_CENTS } from '../../src/money/money.js';
 import {
   closeAuctionRequest,
   createAuction,
@@ -144,5 +145,85 @@ describe('state machine through the API', () => {
 
     const payment = await pay(ctx.app, runId, missingId, 'pay-missing-1', 15_000);
     expect(payment.statusCode).toBe(404);
+  });
+
+  it('close picks the highest bid even when it is neither first nor last (bids inserted via SQL)', async () => {
+    const runId = ctx.runs.make('close-picks-highest');
+    const auction = await createAuction(ctx.app, runId, { starting_price_cents: 10_000 });
+    // Inserted directly (bypassing the API's monotonic-bid rule, which the
+    // DB permits): highest bid (18000) is in the middle.
+    const amounts = [12_000, 18_000, 15_000];
+    const bidIds: string[] = [];
+    for (const amount of amounts) {
+      const inserted = await ctx.pool.query<{ id: string }>(
+        `INSERT INTO bids (test_run_id, auction_id, bidder_email, amount_cents)
+         VALUES ($1, $2, 'bidder@example.com', $3) RETURNING id`,
+        [runId, auction.id, amount],
+      );
+      bidIds.push(inserted.rows[0]!.id);
+    }
+    const res = await closeAuctionRequest(ctx.app, runId, auction.id);
+    expect(res.statusCode).toBe(200);
+    const closed = res.json() as { winning_bid_id: string; gross_cents: number };
+    expect(closed.winning_bid_id).toBe(bidIds[1]);
+    expect(closed.gross_cents).toBe(18_000);
+  });
+});
+
+describe('schema ceilings (400 VALIDATION_ERROR)', () => {
+  it('bid amount_cents = MAX_GROSS_CENTS + 1 -> 400', async () => {
+    const runId = ctx.runs.make('schema-bid-max');
+    const auction = await createAuction(ctx.app, runId);
+    const res = await placeBid(ctx.app, runId, auction.id, MAX_GROSS_CENTS + 1);
+    expect(res.statusCode).toBe(400);
+    expect(errorCode(res)).toBe('VALIDATION_ERROR');
+  });
+
+  it('payment amount_cents = MAX_GROSS_CENTS + 1 -> 400 and the idempotency key is NOT claimed', async () => {
+    const runId = ctx.runs.make('schema-pay-max');
+    const auction = await createAuction(ctx.app, runId);
+    await placeBidOk(ctx.app, runId, auction.id, 15_000);
+    await closeAuctionRequest(ctx.app, runId, auction.id);
+
+    const res = await pay(ctx.app, runId, auction.id, 'over-max-key', MAX_GROSS_CENTS + 1);
+    expect(res.statusCode).toBe(400);
+    expect(errorCode(res)).toBe('VALIDATION_ERROR');
+
+    const keys = await ctx.pool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM idempotency_keys WHERE test_run_id = $1 AND idempotency_key = $2',
+      [runId, 'over-max-key'],
+    );
+    expect(keys.rows[0]!.n).toBe(0);
+  });
+
+  it('starting_price_cents above MAX and fee_bps above 10000 -> 400', async () => {
+    const runId = ctx.runs.make('schema-create-max');
+    const badStart = await ctx.app.inject({
+      method: 'POST',
+      url: '/auctions',
+      headers: { 'x-test-run-id': runId },
+      payload: {
+        seller_email: 'seller@example.com',
+        title: 'x',
+        starting_price_cents: MAX_GROSS_CENTS + 1,
+        fee_bps: 100,
+      },
+    });
+    expect(badStart.statusCode).toBe(400);
+    expect(errorCode(badStart)).toBe('VALIDATION_ERROR');
+
+    const badFee = await ctx.app.inject({
+      method: 'POST',
+      url: '/auctions',
+      headers: { 'x-test-run-id': runId },
+      payload: {
+        seller_email: 'seller@example.com',
+        title: 'x',
+        starting_price_cents: 10_000,
+        fee_bps: 10_001,
+      },
+    });
+    expect(badFee.statusCode).toBe(400);
+    expect(errorCode(badFee)).toBe('VALIDATION_ERROR');
   });
 });
