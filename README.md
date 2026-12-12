@@ -6,12 +6,13 @@ seller publishes a sale, bidders bid, the sale closes, payment posts, and
 commission / settlement / invoice must reconcile **to the cent**, including
 when checked directly in PostgreSQL with SQL.
 
-**Phase 1 (this state):** the foundation — a pure TypeScript money module
+**Phases 1–2 (this state):** the foundation — a pure TypeScript money module
 (integer cents, basis-point fees, documented round-half-up), a PostgreSQL
 schema whose constraints encode the same invariants, a checksum-tracking
-migration runner, and unit + DB tests that prove the constraints reject bad
-data. See [`docs/money-contract.md`](docs/money-contract.md) and
-[`AGENTS.md`](AGENTS.md).
+migration runner, unit + DB tests, and a Fastify API that enforces the state
+machine and idempotency in short locked transactions. See
+[`docs/money-contract.md`](docs/money-contract.md),
+[`docs/api-contract.md`](docs/api-contract.md) and [`AGENTS.md`](AGENTS.md).
 
 > Honesty note: the ingestion/reconciliation model mirrors
 > **S3 → Lambda → PostgreSQL**, but this repo runs on local adapters, not on
@@ -29,7 +30,8 @@ npm run db:up        # PostgreSQL 16 on localhost:5433
 npm run db:migrate   # applies migrations/*.sql (idempotent, checksum-tracked)
 npm run test:unit    # money-module unit tests (no database needed)
 npm run test:db      # DB constraint / trigger / SQL-parity tests
-npm test             # both projects
+npm run test:api     # API tests via fastify.inject() against Postgres
+npm test             # all projects (unit + db + api)
 npm run lint
 npm run typecheck
 ```
@@ -37,15 +39,40 @@ npm run typecheck
 To stop the database: `npm run db:down`. To reset it completely:
 `docker compose down -v && npm run db:up && npm run db:migrate`.
 
+## API (Phase 2)
+
+```bash
+npm run dev          # Fastify on http://localhost:3000 (PORT env to override)
+```
+
+Every request needs `X-Test-Run-Id: <your-run-id>`; payments also need
+`Idempotency-Key`. Minimal flow:
+
+```bash
+RUN=demo-run-1
+curl -s -X POST localhost:3000/auctions -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
+  -d '{"seller_email":"seller@example.com","title":"Synthetic sale","starting_price_cents":10000,"fee_bps":1000}'
+curl -s -X POST localhost:3000/auctions/<id>/bids -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
+  -d '{"bidder_email":"bidder@example.com","amount_cents":15000}'
+curl -s -X POST localhost:3000/auctions/<id>/close -H "X-Test-Run-Id: $RUN"
+curl -s -X POST localhost:3000/auctions/<id>/payments -H "X-Test-Run-Id: $RUN" -H 'Idempotency-Key: pay-1' \
+  -H 'content-type: application/json' -d '{"amount_cents":15000}'
+```
+
+Full contract (status/error codes, payment check order, idempotency
+semantics, log shape): [`docs/api-contract.md`](docs/api-contract.md).
+
 ## Layout
 
 ```
 src/money/       pure money module (no I/O): commission, settlement, invoice
+src/api/         Fastify API (state machine + idempotent payments, plain SQL)
 src/db/pool.ts   pg pool + BIGINT→Number safe-integer parser (OID 20)
 migrations/      numbered SQL migrations, one transaction each
 scripts/         tiny migration runner (checksum per file, fail on drift)
 tests/unit/      Vitest project "unit" — never needs Postgres
 tests/db/        Vitest project "db" — parallel-safe, own test_run_id each
+tests/api/       Vitest project "api" — fastify.inject() against Postgres
 docs/            money contract, mutation checks, story matrix
 ```
 
