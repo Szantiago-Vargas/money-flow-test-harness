@@ -61,7 +61,7 @@ describe('auctions checks', () => {
 
   it('rejects a status outside open/closed/settled', async () => {
     const runId = runs.make('status');
-    // Winner/gross are present so auctions_check (non-open must have a
+    // Winner/gross are present so auctions_non_open_requires_winner_check (non-open must have a
     // winner) is satisfied — only the status enum CHECK can reject this.
     const auctionId = await insertAuction(pool, runId);
     const bidId = await insertBid(pool, runId, auctionId, 15_000);
@@ -82,7 +82,7 @@ describe('auctions checks', () => {
          VALUES ($1, 'seller@example.com', 'x', 'closed', 100, 1000)`,
         [runId],
       ),
-    ).rejects.toThrow(/violates check constraint "auctions_check"/);
+    ).rejects.toThrow(/violates check constraint "auctions_non_open_requires_winner_check"/);
   });
 
   it('rejects a non-synthetic seller email', async () => {
@@ -257,7 +257,7 @@ describe('settlements checks', () => {
         commissionCents: 1_501, // 1 cent too much; seller unchanged
         sellerSettlementCents: 13_500,
       }),
-    ).rejects.toThrow(/violates check constraint "settlements_check"/);
+    ).rejects.toThrow(/violates check constraint "settlements_conservation_check"/);
   });
 
   it('rejects a negative commission', async () => {
@@ -300,7 +300,7 @@ describe('invoices checks', () => {
         sellerNetCents: 13_500,
         invoiceTotalCents: 15_001,
       }),
-    ).rejects.toThrow(/violates check constraint "invoices_check"/);
+    ).rejects.toThrow(/violates check constraint "invoices_total_equals_gross_check"/);
   });
 
   it('rejects an invoice whose breakdown does not add up to gross', async () => {
@@ -313,7 +313,7 @@ describe('invoices checks', () => {
         sellerNetCents: 13_499, // 1 cent missing
         invoiceTotalCents: 15_000,
       }),
-    ).rejects.toThrow(/violates check constraint "invoices_check1"/);
+    ).rejects.toThrow(/violates check constraint "invoices_breakdown_check"/);
   });
 
   it('rejects a second invoice for the same auction (UNIQUE)', async () => {
