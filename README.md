@@ -42,7 +42,7 @@ To stop the database: `npm run db:down`. To reset it completely:
 ## API (Phase 2)
 
 ```bash
-npm run dev          # Fastify on http://localhost:3000 (PORT env to override)
+npm run dev:api      # Fastify on http://localhost:3100 (PORT env to override)
 ```
 
 Every request needs `X-Test-Run-Id: <your-run-id>`; payments also need
@@ -50,12 +50,12 @@ Every request needs `X-Test-Run-Id: <your-run-id>`; payments also need
 
 ```bash
 RUN=demo-run-1
-curl -s -X POST localhost:3000/auctions -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
+curl -s -X POST localhost:3100/auctions -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
   -d '{"seller_email":"seller@example.com","title":"Synthetic sale","starting_price_cents":10000,"fee_bps":1000}'
-curl -s -X POST localhost:3000/auctions/<id>/bids -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
+curl -s -X POST localhost:3100/auctions/<id>/bids -H "X-Test-Run-Id: $RUN" -H 'content-type: application/json' \
   -d '{"bidder_email":"bidder@example.com","amount_cents":15000}'
-curl -s -X POST localhost:3000/auctions/<id>/close -H "X-Test-Run-Id: $RUN"
-curl -s -X POST localhost:3000/auctions/<id>/payments -H "X-Test-Run-Id: $RUN" -H 'Idempotency-Key: pay-1' \
+curl -s -X POST localhost:3100/auctions/<id>/close -H "X-Test-Run-Id: $RUN"
+curl -s -X POST localhost:3100/auctions/<id>/payments -H "X-Test-Run-Id: $RUN" -H 'Idempotency-Key: pay-1' \
   -H 'content-type: application/json' -d '{"amount_cents":15000}'
 ```
 
