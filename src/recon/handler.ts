@@ -329,6 +329,23 @@ export function createReconHandler(deps: { pool: Pool; storage: StorageAdapter }
             }
           }
         }
+        // Batch claims a settlement the DB does not have. For a SETTLED
+        // auction this is already reported as MISSING_SETTLEMENT (rule 1),
+        // so only non-settled auctions reach this branch.
+        if (
+          !dbSettlement &&
+          !duplicateSettlement &&
+          batchSettlementList[0] &&
+          auction.status !== 'settled'
+        ) {
+          add({
+            code: 'BATCH_VS_DB_MISMATCH',
+            auction_id: auctionId,
+            field: 'settlement',
+            expected: 'present in DB',
+            actual: 'missing',
+          });
+        }
         if (dbInvoice && !duplicateInvoice && !invoiceInternalFailed) {
           const batch = batchInvoiceList[0];
           if (batch) {
@@ -357,6 +374,20 @@ export function createReconHandler(deps: { pool: Pool; storage: StorageAdapter }
               }
             }
           }
+        }
+        if (
+          !dbInvoice &&
+          !duplicateInvoice &&
+          batchInvoiceList[0] &&
+          auction.status !== 'settled'
+        ) {
+          add({
+            code: 'BATCH_VS_DB_MISMATCH',
+            auction_id: auctionId,
+            field: 'invoice',
+            expected: 'present in DB',
+            actual: 'missing',
+          });
         }
       }
 
