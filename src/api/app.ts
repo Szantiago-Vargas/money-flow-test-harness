@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import { calcInvoice, calcSettlement } from '../money/index.js';
+import { MAX_GROSS_CENTS, calcInvoice, calcSettlement } from '../money/index.js';
 import { ApiError, mapDbError, notFound } from './errors.js';
 import { withTransaction } from './transactions.js';
 
@@ -160,8 +160,8 @@ const createAuctionSchema = {
     properties: {
       seller_email: { type: 'string', minLength: 1, maxLength: 254 },
       title: { type: 'string', minLength: 1, maxLength: 500 },
-      starting_price_cents: { type: 'integer', minimum: 0 },
-      fee_bps: { type: 'integer', minimum: 0 },
+      starting_price_cents: { type: 'integer', minimum: 0, maximum: MAX_GROSS_CENTS },
+      fee_bps: { type: 'integer', minimum: 0, maximum: 10_000 },
     },
   },
 } as const;
@@ -173,7 +173,7 @@ const createBidSchema = {
     additionalProperties: false,
     properties: {
       bidder_email: { type: 'string', minLength: 1, maxLength: 254 },
-      amount_cents: { type: 'integer', minimum: 0 },
+      amount_cents: { type: 'integer', minimum: 0, maximum: MAX_GROSS_CENTS },
     },
   },
 } as const;
@@ -184,7 +184,7 @@ const createPaymentSchema = {
     required: ['amount_cents'],
     additionalProperties: false,
     properties: {
-      amount_cents: { type: 'integer', minimum: 0 },
+      amount_cents: { type: 'integer', minimum: 0, maximum: MAX_GROSS_CENTS },
     },
   },
 } as const;
@@ -386,8 +386,10 @@ export function buildApp({ pool, loggerStream }: BuildAppOptions): FastifyInstan
       throw new ApiError(400, 'MISSING_IDEMPOTENCY_KEY', 'Header Idempotency-Key is required');
     }
     const body = request.body as { amount_cents: number };
+    // The auction id is part of the canonical payload: the same key + same
+    // amount on a DIFFERENT auction is a payload conflict by design.
     const payloadHash = createHash('sha256')
-      .update(JSON.stringify({ amount_cents: body.amount_cents }))
+      .update(JSON.stringify({ auction_id: auctionId, amount_cents: body.amount_cents }))
       .digest('hex');
 
     let outcome: {
@@ -405,6 +407,8 @@ export function buildApp({ pool, loggerStream }: BuildAppOptions): FastifyInstan
         // concurrent identical claim blocks on the UNIQUE index until this
         // transaction commits or rolls back; the separate SELECT below then
         // sees the winner's committed row. See docs/api-contract.md.
+        // Reserve the settlement id in the idempotency row at claim time so
+        // a later replay can locate the settlement via resource_id.
         const settlementId = randomUUID();
         const claim = await client.query<{ id: string }>(
           `INSERT INTO idempotency_keys
@@ -424,13 +428,16 @@ export function buildApp({ pool, loggerStream }: BuildAppOptions): FastifyInstan
           );
           const existing = existingResult.rows[0];
           if (!existing) {
+            // Defensive: ON CONFLICT DO NOTHING returning no row implies a
+            // committed row exists for this (test_run_id, key) at READ
+            // COMMITTED; reaching here would mean inconsistent state.
             throw new ApiError(500, 'INTERNAL_ERROR', 'Internal server error');
           }
           if (existing.payload_hash !== payloadHash) {
             throw new ApiError(
               409,
               'IDEMPOTENCY_CONFLICT',
-              'Idempotency key already used with a different amount',
+              'Idempotency key already used with a different payload',
             );
           }
           const settlementResult = await client.query<SettlementRow>(
@@ -438,6 +445,10 @@ export function buildApp({ pool, loggerStream }: BuildAppOptions): FastifyInstan
             [existing.resource_id, testRunId],
           );
           const settlement = settlementResult.rows[0];
+          // Defensive check: with auction_id inside the payload hash, a
+          // cross-auction mismatch should already have failed above. This
+          // backstop guarantees a replay can never return another
+          // auction's settlement.
           if (!settlement || settlement.auction_id !== auctionId) {
             throw new ApiError(
               409,
