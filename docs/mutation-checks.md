@@ -5,7 +5,9 @@ Mutations #1–#5 ran against the original baseline (`npm test` green, 58 tests
 — 18 unit + 40 db); mutation #6 is a follow-up run after migration `002` added
 three DB tests (61-test baseline); mutations #7–#12 ran after the `003`
 hardening pass (103-test baseline — 32 unit + 71 db); mutations #13–#15 ran
-after the test-quality pass (105-test baseline — 32 unit + 73 db). Each mutation was applied, the relevant
+after the test-quality pass (105-test baseline — 32 unit + 73 db); mutations
+#16–#20 target the Phase 2 API (138-test baseline — 32 unit + 73 db + 33 api).
+Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -43,11 +45,17 @@ Note on #7: a first attempt was invalid — it ran against a stale database
 71/71. It was discarded, rerun against a verified fresh database, and produced
 the result above.
 
-After reverting mutation #15 and recreating the database
+| 16 | Payload-hash comparison skipped in the payment replay path (`src/api/app.ts`) | `test:api` idempotency file: **1 failed / 5 passed** — `same key + different amount -> 409 IDEMPOTENCY_CONFLICT…` (the different amount is treated as a replay instead) |
+| 17 | `FOR UPDATE` row lock removed from the payment path only (`src/api/app.ts`) | `test:api` concurrency file: **2 failed / 3 passed** — the deterministic lock-wait test (`payment waits on SELECT ... FOR UPDATE when the auction row is locked elsewhere`) goes red every run (10 s poll deadline: the payment never waits on the lock), and different-keys test (b) _also_ failed in that run with losers surfacing `SETTLEMENT_CONFLICT` instead of `ALREADY_SETTLED`. Honest caveat: (b) **alone is timing-flaky under this mutation** — in several runs losers read the row after the winner committed, still got `409 ALREADY_SETTLED`, and (b) stayed green (observed 2 green / 1 red across repeated targeted runs). That was a real test gap in (b); the lock-wait test closes it deterministically, which is why it was added |
+| 18 | Commission computed with float percentage + floor in the API (`Math.floor(gross * (fee_bps / 10_000))`) instead of the money module | `test:api` rounding file: **2 failed / 4 passed** — `gross=50 fee_bps=100 -> commission 1 (exact .5 rounds up)` and `gross=12345 fee_bps=678 -> commission 837 (836.991 -> 837)` |
+| 19 | API-level "bid must be strictly higher" check removed (`src/api/app.ts`) | `test:api` state-machine + concurrency files: **2 failed / 12 passed** — `bid not strictly higher… -> 422 BID_NOT_HIGHER` and concurrency (c) simultaneous equal bids |
+| 20 | "`amount_cents` must equal gross" check removed from payments (`src/api/app.ts`) | `test:api` state-machine + idempotency files: **2 failed / 13 passed** — `pay with wrong amount -> 422 AMOUNT_MISMATCH…` and `failed payment does not burn the key: wrong amount 422, same key + correct amount -> 201` |
+
+After reverting mutation #20 and recreating the database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
-`001`–`003` apply, then a second `db:migrate` skips all three by checksum),
-the full suite is green again: `npm test` — 8 files, **105 passed**
-(32 unit + 73 db).
+`001`–`004` apply, then a second `db:migrate` skips all four by checksum),
+the full suite is green again: `npm test` — 14 files, **138 passed**
+(32 unit + 73 db + 33 api).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
 conservation CHECK, a missing terminal-state guard) each turn a specific,
