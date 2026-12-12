@@ -63,6 +63,58 @@ suppressed when an earlier one already explained the same fact:
    type whose DB row already failed an internal check, and when the DB
    row is missing (rule 1 already reported it).
 
+## Coverage: every code and field has a provoking test
+
+| Code                                                                                                  | Provoked by                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SETTLEMENT_COMMISSION_MISMATCH`                                                                      | `handler.test.ts` tamper (i): 1¢ moved in settlements only                                                                                                                                               |
+| `INVOICE_TOTAL_MISMATCH`                                                                              | `handler-branches.test.ts` stub-pool test — the DB CHECK (`invoices_total_equals_gross_check`) makes this row impossible in real Postgres, so the branch is proven with a stub pool returning such a row |
+| `INVOICE_BREAKDOWN_MISMATCH`                                                                          | `handler.test.ts` tamper (ii): 1¢ moved in invoices only                                                                                                                                                 |
+| `MISSING_SETTLEMENT`                                                                                  | `handler.test.ts` missing-settlement and missing-both tests                                                                                                                                              |
+| `MISSING_INVOICE`                                                                                     | `handler.test.ts` missing-invoice and missing-both tests                                                                                                                                                 |
+| `DUPLICATE_SETTLEMENT_RECORD`                                                                         | `handler.test.ts` duplicate batch line; DB-side impossibility proven in the read-only describe block                                                                                                     |
+| `DUPLICATE_INVOICE_RECORD`                                                                            | `handler-branches.test.ts` duplicate invoice line                                                                                                                                                        |
+| `AUCTION_GROSS_VS_WINNING_BID_MISMATCH`                                                               | `handler.test.ts` gross tampered +1                                                                                                                                                                      |
+| `BATCH_VS_DB_MISMATCH` field `gross_cents` (settlement)                                               | `handler.test.ts` batch amount +1                                                                                                                                                                        |
+| `BATCH_VS_DB_MISMATCH` fields `fee_bps`, `commission_cents`, `seller_settlement_cents`                | `handler-branches.test.ts` parametrized field cases                                                                                                                                                      |
+| `BATCH_VS_DB_MISMATCH` field `invoice_total_cents`                                                    | `handler.test.ts` batch invoice-total +1                                                                                                                                                                 |
+| `BATCH_VS_DB_MISMATCH` fields `invoice_number`, `gross_cents`, `commission_cents`, `seller_net_cents` | `handler-branches.test.ts` parametrized field cases                                                                                                                                                      |
+| `BATCH_VS_DB_MISMATCH` field `auction_id`                                                             | `handler-branches.test.ts`: unknown auction in batch; run B's batch evaluated under run A's id                                                                                                           |
+| `BATCH_VS_DB_MISMATCH` fields `settlement` / `invoice` (presence)                                     | `handler-branches.test.ts` closed-auction batch-only case (below)                                                                                                                                        |
+
+### Batch records for a _closed_ (not settled) auction
+
+Exactly what is reported, by state:
+
+- Closed auction **with** its settlement+invoice rows in the DB (the normal
+  intermediate state — rows exist before settling, per migration 003) and a
+  matching batch → **clean**, with `settled_auctions: 0` and those rows
+  counted in `settlements_checked`/`invoices_checked`.
+- Closed auction whose batch claims rows the DB no longer has → exactly
+  two presence discrepancies (`BATCH_VS_DB_MISMATCH`, fields `invoice` and
+  `settlement`, expected `'present in DB'`, actual `'missing'`). For a
+  _settled_ auction the same fact is reported as `MISSING_*` instead and
+  this presence branch stays silent (no double-report).
+
+### Suppression trade-off (deliberate)
+
+Root-cause suppression (rule 4/5 in the priority order) means one root
+cause yields **one** discrepancy. The deliberate trade-off: a _second,
+independent_ tamper hiding behind a suppressed check (e.g. an invoice
+breakdown error sitting behind a wrong settlement commission) is **not**
+reported in the same run — it is revealed on the next run once the first
+discrepancy is fixed. That was chosen over cascade reporting because
+cascades produce misleading multi-discrepancy reports where every entry
+after the first is a shadow of the same root cause, hiding what to fix
+first. Reconciliation is therefore an iterative loop: fix the top
+discrepancy (the report is sorted by auction/code/field), re-run, repeat
+until clean.
+
+`expected`/`actual` are integers (cents, or counts for missing/duplicate
+codes) **except** `invoice_number` (exact string) and the presence cases
+(`auction_id`, `settlement`, `invoice`), whose expected/actual are the
+exact strings `'present in DB'` / `'missing'`.
+
 ## Why the tamper test moves a cent instead of breaking the sum
 
 The DB CHECKs guarantee _internal_ consistency:
