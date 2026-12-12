@@ -48,3 +48,7 @@ tests/unit/      Vitest project "unit" — never needs Postgres
 tests/db/        Vitest project "db" — parallel-safe, own test_run_id each
 docs/            money contract, mutation checks, story matrix
 ```
+
+## Troubleshooting
+
+- On WSL with both Docker Desktop and a native WSL Docker daemon, `localhost:5433` may reach a stale PostgreSQL instance from the other engine — if migrations/tests behave as if your database never resets, pick another host port locally (`POSTGRES_PORT` + `DATABASE_URL` in `.env`).

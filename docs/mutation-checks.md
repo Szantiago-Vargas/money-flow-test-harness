@@ -6,9 +6,16 @@ Mutations #1–#5 ran against the original baseline (`npm test` green, 58 tests
 three DB tests (61-test baseline); mutations #7–#12 ran after the `003`
 hardening pass (103-test baseline — 32 unit + 71 db). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
-(`git checkout -- <file>`). DB mutations also need a fresh database
-(`docker compose down -v`) because the migration runner correctly refuses to
-run a modified, already-applied migration — see row #5.
+(`git checkout -- <file>`).
+
+**SQL mutations require a fresh database.** The migration runner's checksum
+guard refuses to run an edited, already-applied migration (row #5), so every
+SQL mutation below was performed against a recreated database
+(`docker compose down -v && npm run db:up && npm run db:migrate`) with the
+mutated file applied from scratch — then the file was reverted and the
+database recreated again. Mutating a migration and re-running `db:migrate`
+against the old database proves nothing about the test suite; it only hits
+the checksum guard.
 
 | #         | Deliberate bug                                                                                                                                                                      | Which test(s) went red (real result)                                                                                                                                                                                                                                                                |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
