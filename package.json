@@ -12,6 +12,7 @@
     "test:unit": "vitest run --project unit",
     "test:db": "vitest run --project db",
     "test:api": "vitest run --project api",
+    "test:recon": "vitest run --project recon",
     "test:e2e": "playwright test",
     "test:e2e:chromium": "playwright test --project=chromium",
     "test:e2e:firefox": "playwright test --project=firefox",
@@ -23,7 +24,8 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "dev": "tsx src/api/server.ts",
     "dev:api": "PORT=3100 tsx src/api/server.ts",
-    "dev:ui": "vite --config ui/vite.config.ts"
+    "dev:ui": "vite --config ui/vite.config.ts",
+    "recon": "tsx scripts/recon.ts"
   },
   "dependencies": {
     "fastify": "^5.12.9",
