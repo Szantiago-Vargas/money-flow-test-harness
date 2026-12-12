@@ -12,7 +12,7 @@ mutations #21–#23 ran after the Phase 2 review fixes (145-test baseline —
 (145 `npm test` tests + 14 Playwright cases per browser); mutations #31–#36
 target the Phase 4 reconciliation handler (172-test baseline — 32 unit +
 73 db + 40 api + 27 recon); mutations #37–#38 ran after the Part A test-gap
-fixes (159-test baseline). Each mutation was applied, the relevant
+fixes (186-test baseline). Each mutation was applied, the relevant
 suite was run, the failure was recorded, and the change was reverted
 (`git checkout -- <file>`).
 
@@ -87,7 +87,7 @@ every flow above breaks at creation if it is removed.
 After reverting mutation #38 against a fresh database
 (`docker compose down -v && npm run db:up && npm run db:migrate` — migrations
 `001`–`004` apply, then a second `db:migrate` skips all four by checksum),
-the full suite is green again: `npm test` — 18 files, **159 passed**
+the full suite is green again: `npm test` — 18 files, **186 passed**
 (32 unit + 73 db + 40 api + 41 recon).
 
 Takeaway for reviewers: realistic money bugs (wrong rounding, a missing
