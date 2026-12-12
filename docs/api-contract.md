@@ -31,6 +31,12 @@ must be `>= starting_price_cents` (`422 BID_BELOW_STARTING_PRICE`) and
 Because the auction row is locked `FOR UPDATE` before the highest bid is
 read, two simultaneous bids cannot both pass at the same amount.
 
+Schema ceilings: `starting_price_cents`/`amount_cents` (bids and payments)
+are bounded by `maximum: MAX_GROSS_CENTS` (100000000000) and `fee_bps` by
+`maximum: 10000`. Exceeding them is a `400 VALIDATION_ERROR` raised by
+schema validation before any handler runs — in particular, an over-maximum
+payment never claims its idempotency key.
+
 Close rules: not `open` → `409 AUCTION_NOT_OPEN`; no bids → `409 NO_BIDS`.
 
 ## Error model
@@ -63,7 +69,10 @@ here):
 (test_run_id, idempotency_key) DO NOTHING`, using a freshly generated
    settlement id as `resource_id` (`resource_type = 'settlement'`).
    `payload_hash` is the SHA-256 hex of the canonical JSON
-   `{"amount_cents":N}`; `amount_cents` is also stored.
+   `{"auction_id":"<id>","amount_cents":N}` — the auction id is part of the
+   payload, so the same key + same amount on a different auction conflicts
+   by design at the hash comparison; `amount_cents` is also stored, and a
+   defensive `settlement.auction_id` comparison backstops the replay path.
 2. **Re-read with a separate SELECT.** If the INSERT inserted nothing, a
    separate `SELECT` reads the existing row _after_ the INSERT statement:
    - hash differs → `409 IDEMPOTENCY_CONFLICT` (same key, different amount);
