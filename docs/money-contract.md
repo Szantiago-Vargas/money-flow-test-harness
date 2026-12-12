@@ -65,6 +65,9 @@ reconciliation handler uses the same function/module.
 
 - A `closed`/`settled` auction must have `winning_bid_id` and `gross_cents`
   (`CHECK (status = 'open' OR (winning_bid_id IS NOT NULL AND gross_cents IS NOT NULL))`).
+- Reverse direction (migration `002`): an `open` auction must carry **neither**
+  (`CHECK (status <> 'open' OR (winning_bid_id IS NULL AND gross_cents IS NULL))`).
+  The winner/gross pair may only appear together with the move to `closed`.
 - The winning bid must belong to the same auction: composite FK
   `(winning_bid_id, id) -> bids (id, auction_id)`, `DEFERRABLE INITIALLY
 DEFERRED` to break the circular FK cleanly. `fee_bps` is fixed at creation.

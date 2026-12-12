@@ -125,6 +125,34 @@ describe('winner integrity', () => {
     await expect(closeAuction(pool, auctionId, otherBidId, 20_000)).rejects.toThrow(/foreign key/i);
   });
 
+  it('rejects creating an open auction that already carries a gross_cents', async () => {
+    const runId = runs.make('open-with-gross-insert');
+    await expect(
+      pool.query(
+        `INSERT INTO auctions (test_run_id, seller_email, title, status, fee_bps, starting_price_cents, gross_cents)
+         VALUES ($1, 'seller@example.com', 'x', 'open', 100, 1000, 5000)`,
+        [runId],
+      ),
+    ).rejects.toThrow(/auctions_open_no_winner_check/);
+  });
+
+  it('rejects setting gross_cents on an open auction (reverse CHECK)', async () => {
+    const runId = runs.make('open-with-gross-update');
+    const auctionId = await insertAuction(pool, runId);
+    await expect(
+      pool.query('UPDATE auctions SET gross_cents = 5000 WHERE id = $1', [auctionId]),
+    ).rejects.toThrow(/auctions_open_no_winner_check/);
+  });
+
+  it('rejects setting winning_bid_id on an open auction (reverse CHECK)', async () => {
+    const runId = runs.make('open-with-winner-update');
+    const auctionId = await insertAuction(pool, runId);
+    const bidId = await insertBid(pool, runId, auctionId, 15_000);
+    await expect(
+      pool.query('UPDATE auctions SET winning_bid_id = $2 WHERE id = $1', [auctionId, bidId]),
+    ).rejects.toThrow(/auctions_open_no_winner_check/);
+  });
+
   it('rejects bids whose test_run_id does not match the auction run', async () => {
     const runId = runs.make('bid-run');
     const otherRunId = runs.make('bid-run-other');
