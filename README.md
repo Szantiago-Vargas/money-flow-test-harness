@@ -1,9 +1,7 @@
 # Money-flow test harness
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/Szantiago-Vargas/money-flow-test-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/Szantiago-Vargas/money-flow-test-harness/actions/workflows/ci.yml)
 
-> Badge slug is a placeholder (`OWNER/REPO`): replace it with the real
-> GitHub slug after the first push and verify the badge renders then.
 
 Portfolio project for an SDET application: automated verification of money
 behavior (UI + business rules + PostgreSQL) for a synthetic auction flow —
